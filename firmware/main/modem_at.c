@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "logupload.h"
 #include "settings.h"
 #include "sms_pdu.h"
 #include "smsstore.h"
@@ -241,6 +242,21 @@ static int second_number(const char *v) {
 
 static char *q(const char *cmd, int t) { return cmd_locked(cmd, t, NULL); }
 
+// Registration denied: log why, once at start and then hourly, and upload at
+// once. Home network = first 5 digits of the IMSI (country and operator code,
+// not personal). The network scan can take up to 3 minutes.
+static int64_t last_denied_diag_us;
+static void diagnose_denied_locked(void) {
+  last_denied_diag_us = esp_timer_get_time();
+  devlog("modem: registration DENIED (cs %d, lte %d); collecting the reason", st.reg_cs, st.reg_eps);
+  devlog("modem: SIM home network (IMSI prefix) %.5s, network in use %s", st.imsi, st.oper);
+  static const char *const cmds[] = {"AT+CEER", "AT+CNMP?", "AT+CNBP?", "AT+CPOL?", "AT+CNSMOD?", "AT+CGREG?", "AT+CFUN?"};
+  for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) free(q(cmds[i], 3000));
+  free(q("AT+COPS=?", 180000));
+  devlog("modem: denied-registration report done");
+  logupload_request();
+}
+
 static void refresh_locked(void) {
   char v[160];
   char *r = q("AT+CPIN?", 3000);
@@ -276,6 +292,9 @@ static void refresh_locked(void) {
     free(r);
   }
   st.last_refresh_us = esp_timer_get_time();
+  if ((st.reg_cs == 3 || st.reg_eps == 3) && !strcmp(st.sim, "READY") &&
+      (!last_denied_diag_us || st.last_refresh_us - last_denied_diag_us > 3600LL * 1000000))
+    diagnose_denied_locked();
 }
 
 // Answers kept only in the log, for diagnosing later features remotely.

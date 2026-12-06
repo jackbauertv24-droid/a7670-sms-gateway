@@ -5,6 +5,12 @@
 void redact_long_numbers(char *s) {
   size_t i = 0;
   while (s[i]) {
+    if (s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
+      // Hex value such as a crash address: not a phone number.
+      i += 2;
+      while ((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F')) i++;
+      continue;
+    }
     if (s[i] >= '0' && s[i] <= '9') {
       size_t start = i;
       while (s[i] >= '0' && s[i] <= '9') i++;

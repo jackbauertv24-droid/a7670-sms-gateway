@@ -39,6 +39,9 @@ int main(void) {
   char g[] = "imei 861234567890774 csq 30";
   redact_long_numbers(g);
   CHECK_STR("long numbers", g, "imei ************774 csq 30");
+  char bt[] = "pc 0x40375891 bt 0x4037F8C1 tel 85291234567";
+  redact_long_numbers(bt);
+  CHECK_STR("hex addresses kept", bt, "pc 0x40375891 bt 0x4037F8C1 tel ********567");
 
   if (failures) {
     printf("%d failure(s)\n", failures);
