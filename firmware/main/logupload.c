@@ -190,6 +190,7 @@ static void upload(void) {
     last_ok_t = time(NULL);
     snprintf(last_path, sizeof(last_path), "%s", path);
     set_result("idle", "uploaded %s", path);
+    devlog("logupload: uploaded %s (%s)", path, full ? "full report" : "new log lines");
   } else {
     failures++;
     set_result("error", "%s", err);
@@ -239,6 +240,8 @@ void logupload_start(void) {
   // this stack must be in internal RAM: a PSRAM stack crashes on flash access.
   xTaskCreatePinnedToCore(task, "logup", 10240, NULL, 2, NULL, 1);
 }
+
+void logupload_soon(void) { asked = true; }
 
 void logupload_request(void) {
   needs_settings = false;

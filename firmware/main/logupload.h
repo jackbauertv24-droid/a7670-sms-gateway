@@ -12,5 +12,7 @@
 void logupload_start(void);
 // Asks for a full report upload now.
 void logupload_request(void);
+// Asks for an upload of the new log lines now (not a full report).
+void logupload_soon(void);
 void logupload_status_json(cJSON *root);
 void logupload_summary(char *out, size_t cap);

@@ -248,13 +248,72 @@ static char *q(const char *cmd, int t) { return cmd_locked(cmd, t, NULL); }
 static int64_t last_denied_diag_us;
 static void diagnose_denied_locked(void) {
   last_denied_diag_us = esp_timer_get_time();
-  devlog("modem: registration DENIED (cs %d, lte %d); collecting the reason", st.reg_cs, st.reg_eps);
+  devlog("modem: not registered (cs %d, lte %d); collecting the reason", st.reg_cs, st.reg_eps);
   devlog("modem: SIM home network (IMSI prefix) %.5s, network in use %s", st.imsi, st.oper);
   static const char *const cmds[] = {"AT+CEER", "AT+CNMP?", "AT+CNBP?", "AT+CPOL?", "AT+CNSMOD?", "AT+CGREG?", "AT+CFUN?"};
   for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) free(q(cmds[i], 3000));
   free(q("AT+COPS=?", 180000));
   devlog("modem: denied-registration report done");
   logupload_request();
+}
+
+static const char *reg_name(int s) {
+  switch (s) {
+    case 0: return "not registered";
+    case 1: return "registered (home)";
+    case 2: return "searching";
+    case 3: return "denied";
+    case 5: return "registered (roaming)";
+    case 6: return "SMS only (home)";
+    case 7: return "SMS only (roaming)";
+    case 4: return "unknown";
+    case 8: return "emergency only";
+    default: return "-";
+  }
+}
+
+static bool reg_ok(int s) { return s == 1 || s == 5 || s == 6 || s == 7; }
+
+// Self-healing when the SIM is ready but the modem does not register (seen
+// after a SIM was taken out and put back while powered): after 3 minutes turn
+// the radio off and on; after two such tries restart the modem, at most hourly.
+static int64_t unreg_since_us, last_fix_us, last_reset_us;
+static int radio_cycles;
+static int prev_cs = -1, prev_eps = -1;
+
+static void recover_locked(void) {
+  int64_t now = esp_timer_get_time();
+  bool ok = reg_ok(st.reg_cs) || reg_ok(st.reg_eps);
+  if (st.reg_cs != prev_cs || st.reg_eps != prev_eps) {
+    devlog("modem: registration cs %d (%s), lte %d (%s), operator %s", st.reg_cs, reg_name(st.reg_cs), st.reg_eps,
+           reg_name(st.reg_eps), st.oper[0] ? st.oper : "none");
+    if (prev_cs != -1) logupload_soon();
+    prev_cs = st.reg_cs;
+    prev_eps = st.reg_eps;
+  }
+  if (ok || strcmp(st.sim, "READY")) {
+    if (ok && unreg_since_us) event_post("Mobile network registered again");
+    unreg_since_us = 0;
+    radio_cycles = 0;
+    return;
+  }
+  if (!unreg_since_us) unreg_since_us = now;
+  if (now - unreg_since_us < 180LL * 1000000 || (last_fix_us && now - last_fix_us < 300LL * 1000000)) return;
+  last_fix_us = now;
+  if (!last_denied_diag_us || now - last_denied_diag_us > 3600LL * 1000000) diagnose_denied_locked();
+  if (radio_cycles < 2) {
+    radio_cycles++;
+    devlog("modem: not registered for %lld s; radio off and on (try %d)", (now - unreg_since_us) / 1000000, radio_cycles);
+    free(q("AT+CFUN=0", 15000));
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    free(q("AT+CFUN=1", 15000));
+  } else if (!last_reset_us || now - last_reset_us > 3600LL * 1000000) {
+    last_reset_us = now;
+    radio_cycles = 0;
+    event_post("Mobile network not registered for %lld min; restarting the modem", (now - unreg_since_us) / 60000000);
+    free(q("AT+CRESET", 5000));
+  }
+  logupload_soon();
 }
 
 static void refresh_locked(void) {
@@ -295,6 +354,7 @@ static void refresh_locked(void) {
   if ((st.reg_cs == 3 || st.reg_eps == 3) && !strcmp(st.sim, "READY") &&
       (!last_denied_diag_us || st.last_refresh_us - last_denied_diag_us > 3600LL * 1000000))
     diagnose_denied_locked();
+  recover_locked();
 }
 
 // Answers kept only in the log, for diagnosing later features remotely.
@@ -693,18 +753,6 @@ void modem_own_number(char *out, size_t cap) {
   xSemaphoreGive(lock);
 }
 
-static const char *reg_name(int s) {
-  switch (s) {
-    case 0: return "not registered";
-    case 1: return "registered (home)";
-    case 2: return "searching";
-    case 3: return "denied";
-    case 5: return "registered (roaming)";
-    case 6: return "SMS only (home)";
-    case 7: return "SMS only (roaming)";
-    default: return "-";
-  }
-}
 
 void modem_radio(int *csq, char *oper, size_t ocap, char *cpsi, size_t ccap) {
   if (!lock_brief()) {
