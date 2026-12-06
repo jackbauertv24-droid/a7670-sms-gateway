@@ -74,10 +74,18 @@ static const char *emm_cause(int c) {
 static void log_reg_line(const char *tag, const char *l) {
   char m[160];
   snprintf(m, sizeof(m), "%s", l);
-  bool in = false;
-  for (char *p = m; *p; p++) {
-    if (*p == '"') in = !in;
-    else if (in) *p = '*';
+  // Mask every field of 3+ characters (area code, cell id), quoted or not;
+  // the 1-2 digit mode, state and access-technology fields stay readable.
+  char *f = strchr(m, ':');
+  while (f) {
+    char *start = f + 1, *end = strchr(start, ',');
+    size_t len = end ? (size_t)(end - start) : strlen(start);
+    size_t core = 0;
+    for (size_t k = 0; k < len; k++) core += start[k] != ' ' && start[k] != '"';
+    if (core >= 3)
+      for (size_t k = 0; k < len; k++)
+        if (start[k] != ' ' && start[k] != '"') start[k] = '*';
+    f = end;
   }
   devlog("%s %s", tag, m);
   int fields = 1;
