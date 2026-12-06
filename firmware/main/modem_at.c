@@ -79,7 +79,27 @@ static bool read_line(char *out, size_t cap, int wait_ms) {
   }
 }
 
+// "*ATREADY" = the modem just (re)started. Several within minutes means it
+// browns out when it transmits: a power problem, not a firmware one.
+static int64_t boot_t[4];
+static unsigned modem_boots;
+static int64_t power_warned_us;
+static void note_modem_boot(void) {
+  int64_t now = esp_timer_get_time();
+  modem_boots++;
+  memmove(boot_t, boot_t + 1, sizeof(boot_t) - sizeof(boot_t[0]));
+  boot_t[3] = now;
+  devlog("modem: restarted by itself (%u times since start)", modem_boots);
+  if (boot_t[0] && now - boot_t[0] < 180LL * 1000000 && (!power_warned_us || now - power_warned_us > 600LL * 1000000)) {
+    power_warned_us = now;
+    event_post("The modem keeps restarting (4 times in %lld s): its power supply is too weak. Charge or replace the "
+               "battery, or use a 5 V 2 A USB supply.", (now - boot_t[0]) / 1000000);
+    logupload_soon();
+  }
+}
+
 static void handle_urc(const char *l) {
+  if (strstr(l, "*ATREADY")) note_modem_boot();
   st.urc_count++;
   char arg[28];
   call_urc_t cu = call_urc_parse(l, arg, sizeof(arg));
@@ -158,6 +178,7 @@ static char *cmd_locked(const char *cmd, int timeout_ms, bool *ok_out) {
       continue;
     }
     log_line("AT<", line);
+    if (strstr(line, "*ATREADY")) note_modem_boot();
     bool fin = is_final(line, &ok);
     if (fin && ok) {
       done = true;
@@ -793,6 +814,7 @@ void modem_status_json(cJSON *root) {
   cJSON_AddStringToObject(m, "sms_storage", st.cpms);
   cJSON_AddNumberToObject(m, "sms_saved_since_boot", st.stored_count);
   cJSON_AddNumberToObject(m, "sms_notifications", st.cmti_count);
+  cJSON_AddNumberToObject(m, "modem_restarts", modem_boots);
   xSemaphoreGive(lock);
 }
 
@@ -805,10 +827,10 @@ void modem_summary(char *out, size_t cap) {
   snprintf(out, cap,
            "modem alive: %s (first answer after %lld ms)\nmodel: %s / %s\nsim: %s, operator: %s, csq: %d\n"
            "lte reg: %d (%s), cs reg: %d (%s)\ncpsi: %s\ncpms: %s\nimei/iccid/imsi/own: %s / %s / %s / %s\n"
-           "urc: %u, +CMTI: %u, stored: %u, removed from SIM: %u\n",
+           "urc: %u, +CMTI: %u, stored: %u, removed from SIM: %u, modem restarts: %u\n",
            st.alive ? "yes" : "no", st.boot_wait_ms, st.model, st.revision, st.sim, st.oper, st.csq, st.reg_eps,
            reg_name(st.reg_eps), st.reg_cs, reg_name(st.reg_cs), st.cpsi, st.cpms, st.imei, st.iccid, st.imsi,
-           st.own_number, st.urc_count, st.cmti_count, st.stored_count, st.sim_deleted);
+           st.own_number, st.urc_count, st.cmti_count, st.stored_count, st.sim_deleted, modem_boots);
   xSemaphoreGive(lock);
 }
 
