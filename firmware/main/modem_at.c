@@ -86,6 +86,13 @@ static unsigned modem_boots;
 static int64_t power_warned_us;
 static void note_modem_boot(void) {
   int64_t now = esp_timer_get_time();
+  static bool first_seen;
+  if (!first_seen && !st.alive) {  // the normal start after power-on
+    first_seen = true;
+    devlog("modem: started");
+    return;
+  }
+  first_seen = true;
   modem_boots++;
   memmove(boot_t, boot_t + 1, sizeof(boot_t) - sizeof(boot_t[0]));
   boot_t[3] = now;

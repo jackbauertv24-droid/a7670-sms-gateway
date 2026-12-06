@@ -209,7 +209,7 @@ async function tick(){
       +row('Log upload',st.logs.configured?esc(st.logs.state)+' · '+esc(st.logs.result)+' ('+st.logs.uploads+' uploaded)':'off — Settings > Logs',st.logs.state=='error'?'bad':st.logs.configured?'ok':'warn');
     $('t_board').innerHTML=row('Up for',dur(b.uptime_s))+row('Last restart',esc(b.reset_reason),/crash|watchdog|brownout/.test(b.reset_reason)?'bad':'')
       +row('Internal RAM',b.internal_kb+' KB free (lowest '+b.internal_min_kb+' KB)',b.internal_min_kb<20?'bad':'')
-      +row('Battery',st.battery.found?(st.battery.volts||0).toFixed(2)+' V · '+Math.round(st.battery.percent||0)+' %':'gauge not found')
+      +row('Battery',st.battery.found?(st.battery.volts||0).toFixed(2)+' V · '+Math.min(100,Math.round(st.battery.percent||0))+' %'+((st.battery.rate_pct_h||0)>0.5?' · charging':(st.battery.rate_pct_h||0)<-0.5?' · draining':''):'gauge not found')
       +row('Storage',b.storage_used_kb+' / '+b.storage_total_kb+' KB')+row('Messages on board',b.sms_stored);
     badge();$('events').innerHTML=st.events.length?st.events.map(e=>'<div class="ev"><span class="mut">'+ago(e.t)+'</span> · '+esc(e.text)+'</div>').join(''):'none yet';
     if(page=='updates')renderOta();

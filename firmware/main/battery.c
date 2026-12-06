@@ -1,5 +1,7 @@
 #include "battery.h"
 
+#include <stdio.h>
+
 #include "board.h"
 #include "devlog.h"
 #include "driver/i2c_master.h"
@@ -50,6 +52,19 @@ void battery_status_json(cJSON *root) {
   cJSON_AddNumberToObject(o, "scl", scl);
   if (read_reg(0x02, &v)) cJSON_AddNumberToObject(o, "volts", v * 78.125e-6);
   if (read_reg(0x04, &v)) cJSON_AddNumberToObject(o, "percent", v / 256.0);
+  // CRATE: signed, 0.208 %/h per bit; positive = charging.
+  if (read_reg(0x16, &v)) cJSON_AddNumberToObject(o, "rate_pct_h", (int16_t)v * 0.208);
+}
+
+void battery_summary(char *out, size_t cap) {
+  uint16_t v, p, r;
+  if (!dev || !read_reg(0x02, &v) || !read_reg(0x04, &p) || !read_reg(0x16, &r)) {
+    snprintf(out, cap, "battery: gauge not readable\n");
+    return;
+  }
+  double rate = (int16_t)r * 0.208;
+  snprintf(out, cap, "battery: %.3f V, gauge %.0f %%, rate %+.1f %%/h (%s)\n", v * 78.125e-6, p / 256.0, rate,
+           rate > 0.5 ? "charging" : rate < -0.5 ? "draining" : "steady");
 }
 
 void battery_suspend(void) {

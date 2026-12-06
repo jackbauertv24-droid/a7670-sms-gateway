@@ -166,6 +166,8 @@ char *report_build(void) {
   put(&s, sum);
   logupload_summary(sum, 2048);
   put(&s, sum);
+  battery_summary(sum, 2048);
+  put(&s, sum);
   free(sum);
   put(&s, "\n--- status ---\n");
   cJSON *st = status_json();
@@ -216,6 +218,8 @@ char *report_build_brief(const char *newlog, bool lost) {
     ota_summary(sum, 2048);
     put(&s, sum);
     logupload_summary(sum, 2048);
+    put(&s, sum);
+    battery_summary(sum, 2048);
     put(&s, sum);
     free(sum);
   }

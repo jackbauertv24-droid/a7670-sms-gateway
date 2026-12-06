@@ -93,6 +93,7 @@ void app_main(void) {
   // Memory guard: internal RAM running out silently broke Wi-Fi, 4G and the
   // camera in the predecessor project, so say so as soon as it gets tight.
   bool warned = false, modem_warned = false;
+  unsigned ticks = 0;
   for (;;) {
     int64_t busy = modem_busy_ms();
     if (busy > 60000 && !modem_warned) {
@@ -101,6 +102,12 @@ void app_main(void) {
       logupload_request();  // get the evidence out while it is happening
     }
     if (busy == 0) modem_warned = false;
+    if (++ticks % 10 == 1) {  // every 5 minutes: battery trend in the log
+      char b[120];
+      battery_summary(b, sizeof(b));
+      b[strcspn(b, "\n")] = 0;
+      devlog("%s", b);
+    }
     size_t low = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     if (!warned && low < 20 * 1024) {
       warned = true;
