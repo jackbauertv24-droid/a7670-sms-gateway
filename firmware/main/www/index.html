@@ -138,6 +138,7 @@ details summary{cursor:pointer;color:var(--acc);margin-top:8px}
     <h2>Report</h2>
     <p class="mut">Status, settings (no passwords) and the device log. Phone numbers, IMEI, SIM ids, MAC addresses and Wi-Fi names are masked; SMS text is never included.</p>
     <button class="sec" onclick="location.href='/api/report'">Download report</button>
+    <button class="sec" onclick="logsNow()">Upload logs now</button><div id="lg_msg" class="msg"></div>
   </div>
   <div class="card">
     <h2>Modem console</h2>
@@ -204,7 +205,8 @@ async function tick(){
       +row('LTE',esc(m.lte_reg))+row('Number on SIM',esc(m.own_number||'not stored on SIM'))
       +row('SMS saved since start',m.sms_saved_since_boot)+row('Model',esc(m.model+' '+m.revision)):'');
     $('t_fw').innerHTML=row('Running',esc(o.version)+' (build '+o.build+')')+row('Update mode',esc(o.mode))
-      +row('Updates',esc(o.state)+(o.result?' · '+esc(o.result):''),o.available?'warn':'');
+      +row('Updates',esc(o.state)+(o.result?' · '+esc(o.result):''),o.available?'warn':'')
+      +row('Log upload',st.logs.configured?esc(st.logs.state)+' · '+esc(st.logs.result)+' ('+st.logs.uploads+' uploaded)':'off — Settings > Logs',st.logs.state=='error'?'bad':st.logs.configured?'ok':'warn');
     $('t_board').innerHTML=row('Up for',dur(b.uptime_s))+row('Last restart',esc(b.reset_reason),/crash|watchdog|brownout/.test(b.reset_reason)?'bad':'')
       +row('Internal RAM',b.internal_kb+' KB free (lowest '+b.internal_min_kb+' KB)',b.internal_min_kb<20?'bad':'')
       +row('Battery',st.battery.found?(st.battery.volts||0).toFixed(2)+' V · '+Math.round(st.battery.percent||0)+' %':'gauge not found')
@@ -222,6 +224,7 @@ function renderOta(){
     +row('Last check',o.last_check?ago(o.last_check):'not yet')+(o.mode!='off'&&o.next_check_s>0?row('Next check','in '+dur(Math.round(o.next_check_s))):'');
   $('ota_bar').classList.toggle('hidden',o.progress<0);$('ota_fill').style.width=Math.max(0,o.progress)+'%';
 }
+async function logsNow(){const r=await jpost('/api/logs/upload',{});msg('lg_msg',r.message,r.ok?'ok':'bad');setTimeout(tick,3000)}
 async function otaAct(a){const r=await jpost('/api/ota',{action:a});msg('ota_msg',r.message,r.ok?'ok':'bad');setTimeout(tick,1500)}
 
 async function doSetup(){

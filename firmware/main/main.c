@@ -22,6 +22,7 @@
 #include "modem_at.h"
 #include "netmgr.h"
 #include "nvs_flash.h"
+#include "logupload.h"
 #include "ota.h"
 #include "settings.h"
 #include "smsstore.h"
@@ -77,6 +78,7 @@ void app_main(void) {
   modem_uart_start();
   lte_start();
   ota_start();
+  logupload_start();
   event_post("Started %s (build %d)%s", FW_VERSION, FW_BUILD, cfg_bool("setup_done") ? "" : ", first-run setup pending");
 
   // Keep this firmware only if it runs for a minute; otherwise the bootloader

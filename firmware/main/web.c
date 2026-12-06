@@ -18,6 +18,7 @@
 #include "mbedtls/base64.h"
 #include "modem_at.h"
 #include "netmgr.h"
+#include "logupload.h"
 #include "ota.h"
 #include "report.h"
 #include "settings.h"
@@ -171,6 +172,7 @@ static esp_err_t h_settings_post(httpd_req_t *req) {
   if (e != ESP_OK) return send_result(req, false, err[0] ? err : esp_err_to_name(e));
   wifi_list(after, sizeof(after));
   if (strcmp(before, after)) netmgr_reconnect();
+  logupload_request();  // a new token or repository is tried at once
   cJSON *r = cJSON_CreateObject();
   cJSON_AddBoolToObject(r, "ok", true);
   cJSON_AddBoolToObject(r, "reboot", reboot);
@@ -429,6 +431,12 @@ static esp_err_t h_ota_post(httpd_req_t *req) {
   return send_result(req, true, install ? "Installing the latest version if it is newer; watch the status." : "Checking for updates.");
 }
 
+static esp_err_t h_logs_upload(httpd_req_t *req) {
+  if (gate(req) != ESP_OK) return ESP_OK;
+  logupload_request();
+  return send_result(req, true, "Uploading a full report; watch Status > Firmware.");
+}
+
 // Anything unknown goes to the admin app.
 static esp_err_t h_any(httpd_req_t *req) {
   httpd_resp_set_status(req, "302 Found");
@@ -472,6 +480,7 @@ void web_start(void) {
       {"/api/report", HTTP_GET, h_report},
       {"/api/update", HTTP_POST, h_update},
       {"/api/ota", HTTP_POST, h_ota_post},
+      {"/api/logs/upload", HTTP_POST, h_logs_upload},
       {"/api/reboot", HTTP_POST, h_reboot},
       {"/api/wifi/scan", HTTP_GET, h_scan},
       {"/api/wifi/reconnect", HTTP_POST, h_wifi_reconnect},

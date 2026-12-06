@@ -11,8 +11,8 @@ SMS features and applying its lessons (internal-RAM budget, private-by-design re
 
 | # | Milestone | State |
 |---|---|---|
-| 1 | SMS store and manager, admin page with first-run setup, Wi-Fi with 4G fallback, **signed OTA** (dev mode by default), memory guard | building |
-| 2 | Hourly log upload to a private repository (masked, never SMS text) | planned |
+| 1 | SMS store and manager, admin page with first-run setup, Wi-Fi with 4G fallback, **signed OTA** (dev mode by default), memory guard | done (v0.1.0) |
+| 2 | Automatic log upload to a private repository (masked, never SMS text); admin page also at `smsgateway.local` on the home Wi-Fi | done (v0.2.0) |
 | 3 | Forwarding: Telegram and email, with queue, rules and templates | planned |
 | 4 | Forwarding: signed webhook and MQTT | planned |
 | 5 | Forwarding: ntfy, Pushover, Bark, Gotify, Discord, Slack, SMS to another number | planned |
@@ -45,6 +45,21 @@ previous one and the board skips that build.
 3. Join Wi-Fi **SMSGateway-XXXX** (password `smsgateway`), open `http://10.77.77.1` or `http://smsgateway.local`,
    log in as `admin` / `smsgateway`, set your own passwords.
 4. **Settings > Internet**: your Wi-Fi; 4G data is the fallback.
+
+## Automatic log upload
+
+The board can upload its diagnostics by itself to a **private** GitHub repository of yours: a full report after
+every start (including the last crash, if any), then only the new log lines, every 15 minutes on Wi-Fi and every
+60 minutes on 4G. Set it under **Settings > Logs**:
+
+1. Create a private repository just for logs. Do not use a repository that holds anything else (such as a
+   signing key): the token below can read everything in it.
+2. Create a fine-grained token: *Repository access* = only that repository, *Permissions > Contents* = read and
+   write. Nothing else.
+3. Enter `owner/name` and the token, then **Save**. The first upload starts at once; **Status > Firmware** shows
+   the result.
+
+The same masking as the report applies; SMS text is never logged.
 
 ## Privacy
 

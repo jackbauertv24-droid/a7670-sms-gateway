@@ -62,6 +62,11 @@ static const def_t DEFS[] = {
     {"ota_4g_min", "Updates", "Check at most every (min) on 4G", "Each check costs about 10 KB (secure connection set-up), so on 4G checks are slower.", T_INT, "60", 10, 1440, NULL, false},
     {"ota_night", "Updates", "nightly: window start (hour)", "Updates install between this hour and two hours later (local time).", T_INT, "3", 0, 23, NULL, false},
     {"ota_url", "Updates", "Update manifest URL", "Release asset of the public repository.", T_STR, "https://github.com/jackbauertv24-droid/a7670-sms-gateway/releases/latest/download/manifest.json", 10, 250, "url", false},
+    // Logs
+    {"lg_repo", "Logs", "Log repository", "Private GitHub repository (owner/name) the board uploads its masked logs to. Empty = off.", T_STR, "", 0, 100, NULL, false},
+    {"lg_token", "Logs", "GitHub token", "Fine-grained token for that repository only, with Contents: read and write. Never use the repository that holds the signing key.", T_SECRET, "", 0, 200, NULL, false},
+    {"lg_wifi_min", "Logs", "Upload every (min) on Wi-Fi", "A full report after every start, then only new log lines.", T_INT, "15", 5, 1440, NULL, false},
+    {"lg_4g_min", "Logs", "Upload every (min) on 4G", NULL, T_INT, "60", 15, 1440, NULL, false},
     // Device
     {"tz", "Device", "Time zone (POSIX)", "HKT-8 for Hong Kong.", T_STR, "HKT-8", 1, 40, NULL, true},
     {"ntp", "Device", "Time server", "If blocked, the clock is set from the internet check instead.", T_STR, "pool.ntp.org", 1, 64, NULL, true},

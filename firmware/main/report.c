@@ -19,6 +19,7 @@
 #include "events.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "logupload.h"
 #include "lte.h"
 #include "modem_at.h"
 #include "netmgr.h"
@@ -67,6 +68,7 @@ cJSON *status_json(void) {
   lte_status_json(root);
   modem_status_json(root);
   ota_status_json(root);
+  logupload_status_json(root);
   battery_status_json(root);
   cJSON_AddItemToObject(root, "events", events_json());
   return root;
@@ -88,7 +90,7 @@ static void put(sb_t *s, const char *t) {
 }
 
 // Reports may leave the board: mask numbers, MAC addresses and Wi-Fi names.
-static void redact_private(char *b) {
+void report_redact(char *b) {
   redact_long_numbers(b);
   redact_macs(b);
   static const char *const keys[] = {"w1_ssid", "w2_ssid", "w3_ssid", "ap_ssid"};
@@ -162,6 +164,8 @@ char *report_build(void) {
   put(&s, sum);
   ota_summary(sum, 2048);
   put(&s, sum);
+  logupload_summary(sum, 2048);
+  put(&s, sum);
   free(sum);
   put(&s, "\n--- status ---\n");
   cJSON *st = status_json();
@@ -180,6 +184,44 @@ char *report_build(void) {
   char *log = devlog_dump(&ll);
   if (log) put(&s, log);
   free(log);
-  if (s.b) redact_private(s.b);
+  if (s.b) report_redact(s.b);
+  return s.b;
+}
+
+// Short report for the periodic upload: header, memory, summaries and the log
+// lines given (already cut to what is new since the last upload).
+char *report_build_brief(const char *newlog, bool lost) {
+  sb_t s = {0};
+  char line[512];
+  time_t now = time(NULL);
+  struct tm tm;
+  localtime_r(&now, &tm);
+  char when[32];
+  strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm);
+  snprintf(line, sizeof(line), "=== a7670-sms-gateway log ===\nfirmware: %s (build %d)\ntime: %s; uptime %lld s; reset: %s\n",
+           FW_VERSION, FW_BUILD, when, esp_timer_get_time() / 1000000, reset_reason());
+  put(&s, line);
+  report_memory(line, sizeof(line));
+  put(&s, line);
+  extern void alloc_failures(char *out, size_t cap);
+  alloc_failures(line, sizeof(line));
+  put(&s, line);
+  put(&s, "\n");
+  char *sum = malloc(2048);
+  if (sum) {
+    netmgr_summary(sum, 2048);
+    put(&s, sum);
+    modem_summary(sum, 2048);
+    put(&s, sum);
+    ota_summary(sum, 2048);
+    put(&s, sum);
+    logupload_summary(sum, 2048);
+    put(&s, sum);
+    free(sum);
+  }
+  put(&s, lost ? "\n--- device log (older lines since the last upload were overwritten) ---\n"
+               : "\n--- device log since the last upload ---\n");
+  if (newlog) put(&s, newlog);
+  if (s.b) report_redact(s.b);
   return s.b;
 }

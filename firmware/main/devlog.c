@@ -15,11 +15,13 @@ static size_t RING_SIZE = 96 * 1024;
 
 static char *ring;
 static size_t head;
+static uint64_t total;  // bytes ever written, for devlog_dump_since
 static int wrapped;
 static SemaphoreHandle_t mtx;
 static vprintf_like_t orig_vprintf;
 
 static void ring_put(const char *s, size_t n) {
+  total += n;
   for (size_t i = 0; i < n; i++) {
     ring[head++] = s[i];
     if (head == RING_SIZE) {
@@ -106,5 +108,32 @@ char *devlog_dump(size_t *out_len) {
   xSemaphoreGive(mtx);
   out[n] = 0;
   if (out_len) *out_len = n;
+  return out;
+}
+
+char *devlog_dump_since(uint64_t *pos, size_t *out_len, bool *lost) {
+  size_t cap = RING_SIZE + 1;
+  char *out = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+  if (!out) out = malloc(cap);
+  if (!out) return NULL;
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  uint64_t avail = total > *pos ? total - *pos : 0;
+  bool cut = avail > RING_SIZE - 1;
+  if (cut) avail = RING_SIZE - 1;
+  size_t n = (size_t)avail;
+  // The newest n bytes end at head.
+  size_t start = (head + RING_SIZE - n) % RING_SIZE;
+  if (start + n <= RING_SIZE) {
+    memcpy(out, ring + start, n);
+  } else {
+    size_t first = RING_SIZE - start;
+    memcpy(out, ring + start, first);
+    memcpy(out + first, ring, n - first);
+  }
+  *pos = total;
+  xSemaphoreGive(mtx);
+  out[n] = 0;
+  if (out_len) *out_len = n;
+  if (lost) *lost = cut;
   return out;
 }
