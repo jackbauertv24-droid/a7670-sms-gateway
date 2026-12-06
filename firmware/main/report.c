@@ -19,6 +19,7 @@
 #include "events.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lastlog.h"
 #include "logupload.h"
 #include "lte.h"
 #include "modem_at.h"
@@ -181,6 +182,12 @@ char *report_build(void) {
   cJSON_Delete(v);
   if (j) put(&s, j);
   free(j);
+  char *prev = lastlog_previous_tail(12 * 1024);
+  if (prev && prev[0]) {
+    put(&s, "\n\n--- previous start: its last saved log lines (shows what happened before a power loss) ---\n");
+    put(&s, prev);
+  }
+  free(prev);
   put(&s, "\n\n--- device log ---\n");
   size_t ll;
   char *log = devlog_dump(&ll);

@@ -22,6 +22,7 @@
 #include "modem_at.h"
 #include "netmgr.h"
 #include "nvs_flash.h"
+#include "lastlog.h"
 #include "logupload.h"
 #include "ota.h"
 #include "settings.h"
@@ -70,6 +71,7 @@ void app_main(void) {
   cfg_set_runtime_default("ap_ssid", ssid);
 
   events_init();
+  lastlog_start();
   smsstore_init();
   battery_init();
   led_start();

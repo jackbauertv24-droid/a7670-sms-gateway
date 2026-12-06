@@ -335,7 +335,7 @@ static void diagnose_denied_locked(void) {
   for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) free(q(cmds[i], 3000));
   free(q("AT+COPS=?", 180000));
   devlog("modem: denied-registration report done");
-  logupload_request();
+  logupload_soon();
 }
 
 static const char *reg_name(int s) {

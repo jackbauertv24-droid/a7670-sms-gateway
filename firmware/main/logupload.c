@@ -9,6 +9,7 @@
 
 #include "build_info.h"
 #include "devlog.h"
+#include "esp_core_dump.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -184,7 +185,10 @@ static void upload(void) {
   memset(token, 0, sizeof(token));
   if (st == 201) {
     log_pos = pos;
-    if (full) want_full = false;
+    if (full) {
+      want_full = false;
+      esp_core_dump_image_erase();  // its crash is now on record; do not report it again
+    }
     uploads++;
     last_ok_us = esp_timer_get_time();
     last_ok_t = time(NULL);
