@@ -169,7 +169,12 @@ static bool in_night_window(void) {
 }
 
 static void task(void *arg) {
-  vTaskDelay(pdMS_TO_TICKS(20000));  // let the network settle after start
+  // Let the network settle after start; after a crash check sooner, so a
+  // fixed firmware can arrive even if something crashes a minute in.
+  esp_reset_reason_t rr = esp_reset_reason();
+  bool crashed = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+  vTaskDelay(pdMS_TO_TICKS(crashed ? 3000 : 20000));
+  if (crashed) want_check = true;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     char mode[12];

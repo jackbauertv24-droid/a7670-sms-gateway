@@ -19,7 +19,7 @@
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
 #include "netmgr.h"
-#include "psram_task.h"
+#include "esp_system.h"
 #include "report.h"
 #include "settings.h"
 
@@ -206,6 +206,13 @@ static void task(void *arg) {
   // Let the network and the clock settle; a full report without a clock is
   // still better than none after two minutes.
   for (int i = 0; i < 120 && !(netmgr_online() && time(NULL) > 1600000000); i++) vTaskDelay(pdMS_TO_TICKS(1000));
+  // After a crash, give the update check a head start: if the uploader is what
+  // crashes, a fixed firmware must still be able to arrive.
+  esp_reset_reason_t rr = esp_reset_reason();
+  if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) {
+    devlog("logupload: last start ended in a crash; first upload in 3 minutes, after the update check");
+    vTaskDelay(pdMS_TO_TICKS(180000));
+  }
   for (;;) {
     int64_t now = esp_timer_get_time();
     bool due = asked || last_try_us == 0 || now - last_try_us > (int64_t)interval_s() * 1000000;
@@ -228,8 +235,9 @@ void logupload_start(void) {
   esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
   snprintf(board_id, sizeof(board_id), "board-%02X%02X", mac[4], mac[5]);
   snprintf(boot_tag, sizeof(boot_tag), "%08lx", (unsigned long)esp_random());
-  // No flash writes here (settings are read from RAM), so the stack may be in PSRAM.
-  task_psram(task, "logup", 8192, NULL, 2, 1);
+  // Building a report reads flash (storage use, SMS counters, crash record), so
+  // this stack must be in internal RAM: a PSRAM stack crashes on flash access.
+  xTaskCreatePinnedToCore(task, "logup", 10240, NULL, 2, NULL, 1);
 }
 
 void logupload_request(void) {
