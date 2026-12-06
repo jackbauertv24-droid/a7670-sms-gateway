@@ -49,8 +49,50 @@ static bool looks_like_pdu(const char *l) {
   return true;
 }
 
+// 3GPP 24.301 EMM reject causes most likely when a home network refuses a device.
+static const char *emm_cause(int c) {
+  switch (c) {
+    case 2: return "IMSI unknown in HSS";
+    case 3: return "illegal UE (device not allowed)";
+    case 5: return "IMEI not accepted";
+    case 6: return "illegal ME (device/IMEI not allowed)";
+    case 7: return "EPS services not allowed (plan/subscription)";
+    case 8: return "EPS and non-EPS services not allowed";
+    case 11: return "PLMN not allowed";
+    case 12: return "tracking area not allowed";
+    case 13: return "roaming not allowed in this tracking area";
+    case 14: return "EPS services not allowed in this PLMN";
+    case 15: return "no suitable cells in tracking area";
+    case 17: return "network failure";
+    case 22: return "congestion";
+    default: return "see 3GPP TS 24.301";
+  }
+}
+
+// Registration lines carry cell location (TAC/cell id, quoted): masked. With
+// mode 3 they also carry the network's reject cause, logged by name.
+static void log_reg_line(const char *tag, const char *l) {
+  char m[160];
+  snprintf(m, sizeof(m), "%s", l);
+  bool in = false;
+  for (char *p = m; *p; p++) {
+    if (*p == '"') in = !in;
+    else if (in) *p = '*';
+  }
+  devlog("%s %s", tag, m);
+  int fields = 1;
+  for (const char *p = l; *p; p++) fields += *p == ',';
+  const char *last = strrchr(l, ',');
+  // "+CEREG: [n,]stat,tac,ci,act,cause_type,reject_cause"
+  if (!strncmp(l, "+CEREG:", 7) && fields >= 6 && last && last[1] >= '0' && last[1] <= '9') {
+    int c = atoi(last + 1);
+    if (c > 0) devlog("modem: network reject cause #%d: %s", c, emm_cause(c));
+  }
+}
+
 static void log_line(const char *tag, const char *l) {
   if (looks_like_pdu(l)) devlog("%s <pdu, %u hex chars>", tag, (unsigned)strlen(l));
+  else if (!strncmp(l, "+CEREG:", 7) || !strncmp(l, "+CREG:", 6) || !strncmp(l, "+CGREG:", 7)) log_reg_line(tag, l);
   else devlog("%s %s", tag, l);
 }
 
@@ -145,6 +187,9 @@ static bool unsolicited(const char *l, const char *cmd) {
   char a[28];
   call_urc_t cu = call_urc_parse(l, a, sizeof(a));
   if (cu == CU_RING || cu == CU_CLIP || cu == CU_DTMF || cu == CU_MISSED || cu == CU_REC_FULL) return true;
+  // Registration reports (modes 2/3) unless this command asked for them.
+  if (!strncmp(l, "+CEREG:", 7) && strcmp(cmd, "AT+CEREG?")) return true;
+  if (!strncmp(l, "+CREG:", 6) && strcmp(cmd, "AT+CREG?")) return true;
   if (!strncmp(l, "VOICE CALL:", 11) || !strncmp(l, "+CMTI:", 6) || call_urc_maybe_dtmf(l)) return true;
   // A call ending while some other command runs.
   if (!strcmp(l, "NO CARRIER") && strncmp(cmd, "ATD", 3) && strncmp(cmd, "ATA", 3) && strncmp(cmd, "ATH", 3) &&
@@ -395,6 +440,11 @@ static void identify_locked(void) {
   char *r;
   cmd_quiet("ATE0", 2000);
   cmd_quiet("AT+CMEE=2", 2000);
+  // Registration reports with the network's reject cause (mode 3), else location (2).
+  bool ok3 = false;
+  free(cmd_locked("AT+CEREG=3", 2000, &ok3));
+  if (!ok3) cmd_quiet("AT+CEREG=2", 2000);
+  cmd_quiet("AT+CREG=2", 2000);
   r = q("AT+CGMM", 2000);
   bare(r, st.model, sizeof(st.model));
   free(r);
