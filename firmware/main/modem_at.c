@@ -362,6 +362,69 @@ static int64_t unreg_since_us, last_fix_us, last_reset_us;
 static int radio_cycles;
 static int prev_cs = -1, prev_eps = -1;
 
+// Registration experiment, once per start: phones are voice-centric and use
+// VoLTE; hotspots are data-centric. A module set voice-centric without working
+// voice on a network that has retired 2G/3G voice may be refused or give up
+// LTE. Try data-centric settings (27.007 AT+CEMODE / AT+CEUS) one at a time,
+// keep the first that registers, and restore the original if none does.
+static int orig_cemode = -1, orig_ceus = -1, exp_step = -1;
+static char exp_desc[24];
+
+static int read_setting(const char *cmd, const char *prefix) {
+  char v[40];
+  char *r = q(cmd, 3000);
+  field(r, prefix, v, sizeof(v));
+  free(r);
+  return v[0] >= '0' && v[0] <= '9' ? atoi(v) : -1;
+}
+
+static void radio_restart_locked(void) {
+  free(q("AT+CFUN=0", 15000));
+  vTaskDelay(pdMS_TO_TICKS(3000));
+  free(q("AT+CFUN=1", 15000));
+}
+
+// Returns true if it did a step (the caller then waits for registration).
+static bool experiment_step_locked(void) {
+  char c[24];
+  if (exp_step == -1) {
+    static const char *const probes[] = {"AT+CEMODE=?", "AT+CEUS=?", "AT+CVDP?", "AT+CASIMS?", "AT+CIREG?", "AT+CAVIMS?"};
+    for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) free(q(probes[i], 3000));
+    orig_cemode = read_setting("AT+CEMODE?", "+CEMODE:");
+    orig_ceus = read_setting("AT+CEUS?", "+CEUS:");
+    devlog("modem: experiment: original EPS mode %d, usage setting %d", orig_cemode, orig_ceus);
+    exp_step = 0;
+  }
+  for (; exp_step < 3; exp_step++) {
+    bool ok = false;
+    if (exp_step == 0 && orig_cemode >= 0 && orig_cemode != 2) snprintf(c, sizeof(c), "AT+CEMODE=2");
+    else if (exp_step == 1 && orig_ceus >= 0 && orig_ceus != 1) snprintf(c, sizeof(c), "AT+CEUS=1");
+    else if (exp_step == 2 && orig_cemode >= 0 && orig_cemode != 0) snprintf(c, sizeof(c), "AT+CEMODE=0");
+    else continue;
+    free(cmd_locked(c, 5000, &ok));
+    devlog("modem: experiment step %d: %s -> %s", exp_step + 1, c, ok ? "accepted" : "refused");
+    if (!ok) continue;
+    snprintf(exp_desc, sizeof(exp_desc), "%s", c + 3);
+    exp_step++;
+    radio_restart_locked();
+    return true;
+  }
+  if (exp_step == 3) {
+    exp_step = 4;
+    devlog("modem: experiment: no setting helped; restoring the original settings");
+    if (orig_cemode >= 0) {
+      snprintf(c, sizeof(c), "AT+CEMODE=%d", orig_cemode);
+      free(q(c, 5000));
+    }
+    if (orig_ceus >= 0) {
+      snprintf(c, sizeof(c), "AT+CEUS=%d", orig_ceus);
+      free(q(c, 5000));
+    }
+    exp_desc[0] = 0;
+  }
+  return false;
+}
+
 static void recover_locked(void) {
   int64_t now = esp_timer_get_time();
   bool ok = reg_ok(st.reg_cs) || reg_ok(st.reg_eps);
@@ -373,7 +436,16 @@ static void recover_locked(void) {
     prev_eps = st.reg_eps;
   }
   if (ok || strcmp(st.sim, "READY")) {
-    if (ok && unreg_since_us) event_post("Mobile network registered again");
+    if (ok && unreg_since_us) {
+      if (exp_desc[0]) {
+        event_post("Mobile network registered after changing the modem setting %s; keeping it", exp_desc);
+        devlog("modem: experiment SUCCESS with %s (original EPS mode %d, usage %d)", exp_desc, orig_cemode, orig_ceus);
+        exp_step = 4;  // done: keep this setting
+        exp_desc[0] = 0;
+      } else {
+        event_post("Mobile network registered again");
+      }
+    }
     unreg_since_us = 0;
     radio_cycles = 0;
     return;
@@ -382,12 +454,12 @@ static void recover_locked(void) {
   if (now - unreg_since_us < 180LL * 1000000 || (last_fix_us && now - last_fix_us < 300LL * 1000000)) return;
   last_fix_us = now;
   if (!last_denied_diag_us || now - last_denied_diag_us > 3600LL * 1000000) diagnose_denied_locked();
-  if (radio_cycles < 2) {
+  if (exp_step < 4 && (st.reg_cs == 3 || st.reg_eps == 3 || st.reg_eps == 11 || exp_step >= 0) && experiment_step_locked()) {
+    // a setting was changed and the radio restarted; wait for the result
+  } else if (radio_cycles < 2) {
     radio_cycles++;
     devlog("modem: not registered for %lld s; radio off and on (try %d)", (now - unreg_since_us) / 1000000, radio_cycles);
-    free(q("AT+CFUN=0", 15000));
-    vTaskDelay(pdMS_TO_TICKS(3000));
-    free(q("AT+CFUN=1", 15000));
+    radio_restart_locked();
   } else if (!last_reset_us || now - last_reset_us > 3600LL * 1000000) {
     last_reset_us = now;
     radio_cycles = 0;
