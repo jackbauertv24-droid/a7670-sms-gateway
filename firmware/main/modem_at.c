@@ -469,6 +469,8 @@ static void recover_locked(void) {
   logupload_soon();
 }
 
+static void read_sim_ids_locked(void);
+
 static void refresh_locked(void) {
   char v[160];
   char *r = q("AT+CPIN?", 3000);
@@ -497,6 +499,7 @@ static void refresh_locked(void) {
   r = q("AT+CPMS?", 3000);
   field(r, "+CPMS:", st.cpms, sizeof(st.cpms));
   free(r);
+  if (!strcmp(st.sim, "READY") && (!st.imsi[0] || strstr(st.imsi, "ERROR"))) read_sim_ids_locked();
   if (!st.own_number[0] && !strcmp(st.sim, "READY")) {
     r = q("AT+CNUM", 3000);
     field(r, "+CNUM:", v, sizeof(v));
@@ -516,6 +519,42 @@ static const char *const PROBE_ONCE[] = {"ATI",        "AT+CGMR",   "AT+CSUB",  
                                          "AT+CPMS=?",  "AT+CUSBCFG?", "AT+CUSBPIDSWITCH?", "AT+CATR?", "AT+CBC",
                                          "AT+CPMUTEMP", NULL};
 
+// IMEI sanity: 15 digits with a valid Luhn check digit. The first 8 digits
+// (TAC) name the device model, so they are logged (in two groups of 4 so the
+// log masking leaves them readable); the serial part stays masked.
+static void check_imei(const char *imei) {
+  size_t n = strlen(imei);
+  bool digits = n == 15;
+  for (size_t i = 0; i < n && digits; i++) digits = imei[i] >= '0' && imei[i] <= '9';
+  if (!digits) {
+    devlog("modem: IMEI is not 15 digits (%u chars)", (unsigned)n);
+    return;
+  }
+  int sum = 0;
+  for (int i = 0; i < 14; i++) {
+    int d = imei[i] - '0';
+    if (i % 2 == 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  int check = (10 - sum % 10) % 10;
+  devlog("modem: IMEI model code (TAC) %.4s %.4s, check digit %s", imei, imei + 4,
+         check == imei[14] - '0' ? "valid" : "INVALID (IMEI altered or corrupt)");
+}
+
+// SIM identity, read again once the SIM is ready (it is not at power-on).
+static void read_sim_ids_locked(void) {
+  char *r = q("AT+CICCID", 2000);
+  field(r, "+ICCID:", st.iccid, sizeof(st.iccid));
+  free(r);
+  r = q("AT+CIMI", 2000);
+  bare(r, st.imsi, sizeof(st.imsi));
+  free(r);
+  if (st.imsi[0]) devlog("modem: SIM home network (IMSI prefix) %.5s", st.imsi);
+}
+
 static void identify_locked(void) {
   char *r;
   cmd_quiet("ATE0", 2000);
@@ -534,6 +573,7 @@ static void identify_locked(void) {
   r = q("AT+CGSN", 2000);
   bare(r, st.imei, sizeof(st.imei));
   free(r);
+  check_imei(st.imei);
   r = q("AT+CICCID", 2000);
   field(r, "+ICCID:", st.iccid, sizeof(st.iccid));
   free(r);
