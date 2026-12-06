@@ -199,7 +199,7 @@ async function tick(){
       +row('4G data',!l.enabled?'off in settings':(l.up?'connected'+(n.lte_online?'':' · no internet'):'not connected'),l.up?'ok':'')
       +row('Clock',n.clock_ok?new Date(b.time*1000).toLocaleString():'not set yet (needs internet once)',n.clock_ok?'':'warn')
       +row('Admin address','http://'+esc(n.ap_ip)+'/ · http://smsgateway.local/');
-    $('t_modem').innerHTML=row('Modem',m.alive?'answering':'not answering — check the 4G DIP switch',m.alive?'ok':'bad')
+    $('t_modem').innerHTML=m.busy?row('Modem','busy: '+esc(m.busy_cmd)+' for '+Math.round(m.busy_ms/1000)+' s',m.busy_ms>30000?'bad':'warn'):row('Modem',m.alive?'answering':'not answering — check the 4G DIP switch',m.alive?'ok':'bad')
       +(m.alive?row('SIM',esc(m.sim),m.sim=='READY'?'ok':'bad')+row('Operator',esc(m.operator||'–'))
       +row('Signal',m.csq==99?'unknown':m.rssi_dbm+' dBm (CSQ '+m.csq+')',m.csq==99||m.csq<10?'warn':'ok')
       +row('LTE',esc(m.lte_reg))+row('Number on SIM',esc(m.own_number||'not stored on SIM'))

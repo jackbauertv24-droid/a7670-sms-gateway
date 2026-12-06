@@ -1,6 +1,7 @@
 // A7670E control channel over UART (GPIO17/18). Used for status, SIM and SMS;
 // 4G data runs separately over USB (lte.c), so this channel stays free.
 #pragma once
+#include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -33,3 +34,5 @@ void modem_summary(char *out, size_t cap);
 // Sends an SMS (split into parts if long). Returns the number of parts sent,
 // or a negative value with the reason in `err`.
 int modem_send_sms(const char *to, const char *text, char *err, size_t errcap);
+// How long the current AT command has been running (0 = idle).
+int64_t modem_busy_ms(void);

@@ -92,8 +92,15 @@ void app_main(void) {
   }
   // Memory guard: internal RAM running out silently broke Wi-Fi, 4G and the
   // camera in the predecessor project, so say so as soon as it gets tight.
-  bool warned = false;
+  bool warned = false, modem_warned = false;
   for (;;) {
+    int64_t busy = modem_busy_ms();
+    if (busy > 60000 && !modem_warned) {
+      modem_warned = true;
+      devlog("WARNING: one modem command has been running for %lld ms", busy);
+      logupload_request();  // get the evidence out while it is happening
+    }
+    if (busy == 0) modem_warned = false;
     size_t low = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     if (!warned && low < 20 * 1024) {
       warned = true;

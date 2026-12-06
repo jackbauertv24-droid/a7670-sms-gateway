@@ -10,6 +10,7 @@
 #include "devlog.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "events.h"
 #include "freertos/FreeRTOS.h"
@@ -124,9 +125,22 @@ static bool unsolicited(const char *l, const char *cmd) {
   return false;
 }
 
+// What the modem is doing right now, readable without the lock, so status
+// and reports can say why the modem is busy instead of waiting for it.
+static char busy_cmd[48];
+static volatile int64_t busy_since_us;
+
+// Status readers wait at most this long; the modem task holds the lock for a
+// whole SMS check (up to ~20 s), which must never stall the admin page.
+static bool lock_brief(void) { return xSemaphoreTake(lock, pdMS_TO_TICKS(300)) == pdTRUE; }
+
+int64_t modem_busy_ms(void) { return busy_since_us ? (esp_timer_get_time() - busy_since_us) / 1000 : 0; }
+
 static char *cmd_locked(const char *cmd, int timeout_ms, bool *ok_out) {
   char line[2048];
-  while (read_line(line, sizeof(line), 0)) handle_urc(line);
+  snprintf(busy_cmd, sizeof(busy_cmd), "%.40s", cmd);
+  busy_since_us = esp_timer_get_time();
+  for (int d = 0; d < 64 && read_line(line, sizeof(line), 0); d++) handle_urc(line);  // bounded: a chattering line must not hold the lock
   devlog("AT> %s", cmd);
   uart_write_bytes(UART, cmd, strlen(cmd));
   uart_write_bytes(UART, "\r", 1);
@@ -162,6 +176,7 @@ static char *cmd_locked(const char *cmd, int timeout_ms, bool *ok_out) {
     }
   }
   if (!done) devlog("AT! timeout after %d ms: %s", timeout_ms, cmd);
+  busy_since_us = 0;
   if (ok_out) *ok_out = ok;
   return resp;
 }
@@ -360,6 +375,11 @@ static void poll_sms_locked(void) {
   cmd_quiet("AT+CMGF=0", 2000);
   char *r = cmd_locked("AT+CMGL=4", 20000, NULL);
   listed_t *L = calloc(MAX_LIST, sizeof(listed_t));
+  if (!L) {
+    devlog("sms: out of memory for the SMS list");
+    free(r);
+    return;
+  }
   int n = 0;
   const char *p = r;
   while (p && *p && n < MAX_LIST) {
@@ -369,7 +389,14 @@ static void poll_sms_locked(void) {
       const char *pdu = e + 1;
       size_t pl = strcspn(pdu, "\n");
       char *hex = strndup(pdu, pl);
-      sms_t *m = malloc(sizeof(sms_t));
+      // About 1 KB each, up to 40 of them: PSRAM, not the scarce internal RAM.
+      sms_t *m = heap_caps_malloc(sizeof(sms_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (!m || !hex) {
+        devlog("sms: out of memory reading index %d; retrying next check", idx);
+        free(m);
+        free(hex);
+        break;
+      }
       int rc = sms_pdu_decode(hex, m);
       if (rc == 0) {
         L[n].index = idx;
@@ -421,7 +448,8 @@ static void poll_sms_locked(void) {
     bool stale = esp_timer_get_time() - first_seen(m->concat_ref) > 10LL * 60 * 1000000;
     if (complete || stale) {
       size_t cap = 16 * SMS_TEXT_MAX + 32;
-      char *text = malloc(cap);
+      char *text = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (!text) break;
       text[0] = 0;
       for (int s = 0; s < total; s++) {
         if (part[s]) strncat(text, part[s]->text, cap - strlen(text) - 1);
@@ -494,7 +522,7 @@ static void modem_task(void *arg) {
     int64_t now = esp_timer_get_time();
     xSemaphoreTake(lock, portMAX_DELAY);
     char line[2048];
-    while (read_line(line, sizeof(line), 0)) handle_urc(line);
+    for (int d = 0; d < 64 && read_line(line, sizeof(line), 0); d++) handle_urc(line);  // bounded: a chattering line must not hold the lock
     if (now >= next_refresh) {
       bool ok = false;
       free(cmd_locked("AT", 1500, &ok));
@@ -543,7 +571,7 @@ static bool read_exact(uint8_t *buf, size_t n, int timeout_ms) {
 // received, or -1 if the modem answered ERROR or stalled.
 static long tran_locked(const char *cmd, FILE *out, char *err, size_t errcap) {
   char line[256];
-  while (read_line(line, sizeof(line), 0)) handle_urc(line);
+  for (int d = 0; d < 64 && read_line(line, sizeof(line), 0); d++) handle_urc(line);  // bounded: a chattering line must not hold the lock
   devlog("AT> %s", cmd);
   uart_write_bytes(UART, cmd, strlen(cmd));
   uart_write_bytes(UART, "\r", 1);
@@ -660,7 +688,12 @@ static const char *reg_name(int s) {
 }
 
 void modem_radio(int *csq, char *oper, size_t ocap, char *cpsi, size_t ccap) {
-  xSemaphoreTake(lock, portMAX_DELAY);
+  if (!lock_brief()) {
+    if (csq) *csq = 99;
+    if (oper && ocap) oper[0] = 0;
+    if (cpsi && ccap) cpsi[0] = 0;
+    return;
+  }
   if (csq) *csq = st.csq;
   if (oper) snprintf(oper, ocap, "%s", st.oper);
   if (cpsi) snprintf(cpsi, ccap, "%s", st.cpsi);
@@ -669,7 +702,14 @@ void modem_radio(int *csq, char *oper, size_t ocap, char *cpsi, size_t ccap) {
 
 void modem_status_json(cJSON *root) {
   cJSON *m = cJSON_AddObjectToObject(root, "modem");
-  xSemaphoreTake(lock, portMAX_DELAY);
+  cJSON_AddStringToObject(m, "busy_cmd", modem_busy_ms() ? busy_cmd : "");
+  cJSON_AddNumberToObject(m, "busy_ms", (double)modem_busy_ms());
+  if (!lock_brief()) {
+    cJSON_AddBoolToObject(m, "alive", st.alive);
+    cJSON_AddBoolToObject(m, "busy", true);
+    return;
+  }
+  cJSON_AddBoolToObject(m, "busy", false);
   cJSON_AddBoolToObject(m, "alive", st.alive);
   cJSON_AddStringToObject(m, "model", st.model);
   cJSON_AddStringToObject(m, "revision", st.revision);
@@ -690,7 +730,11 @@ void modem_status_json(cJSON *root) {
 }
 
 void modem_summary(char *out, size_t cap) {
-  xSemaphoreTake(lock, portMAX_DELAY);
+  if (!lock_brief()) {
+    snprintf(out, cap, "modem BUSY: \"%s\" running for %lld ms (alive %d, +CMTI %u, stored %u)\n", busy_cmd,
+             modem_busy_ms(), st.alive, st.cmti_count, st.stored_count);
+    return;
+  }
   snprintf(out, cap,
            "modem alive: %s (first answer after %lld ms)\nmodel: %s / %s\nsim: %s, operator: %s, csq: %d\n"
            "lte reg: %d (%s), cs reg: %d (%s)\ncpsi: %s\ncpms: %s\nimei/iccid/imsi/own: %s / %s / %s / %s\n"
@@ -742,7 +786,7 @@ int modem_send_sms(const char *to, const char *text, char *err, size_t errcap) {
   cmd_quiet("AT+CMGF=0", 2000);
   for (int i = 0; i < n; i++) {
     char line[256], c[24];
-    while (read_line(line, sizeof(line), 0)) handle_urc(line);
+    for (int d = 0; d < 64 && read_line(line, sizeof(line), 0); d++) handle_urc(line);  // bounded: a chattering line must not hold the lock
     snprintf(c, sizeof(c), "AT+CMGS=%d", parts[i].tpdu_len);
     devlog("AT> %s (part %d/%d)", c, i + 1, n);
     uart_write_bytes(UART, c, strlen(c));
