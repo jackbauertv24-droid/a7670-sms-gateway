@@ -29,6 +29,7 @@ jobs:
           gcc $FLAGS tests/test_text.c firmware/core/textutil.c -o t_text && ./t_text
           gcc $FLAGS tests/test_call.c firmware/core/callparse.c -o t_call && ./t_call
           gcc $FLAGS tests/test_redact.c firmware/core/redact.c -o t_redact && ./t_redact
+          gcc $FLAGS tests/test_apn.c firmware/core/apn_table.c -o t_apn && ./t_apn
           gcc $FLAGS tests/test_submit.c firmware/core/sms_pdu.c -o t_submit
           npm install --no-save --silent node-pdu@2.1.2
           ./t_submit | node tests/verify_submit.mjs

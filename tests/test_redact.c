@@ -43,6 +43,14 @@ int main(void) {
   redact_long_numbers(bt);
   CHECK_STR("hex addresses kept", bt, "pc 0x40375891 bt 0x4037F8C1 tel ********567");
 
+  char cr[] = "x\n+CEREG: 5,0834,099EE63D,7\nI (1) m: \"+CEREG: 2,5,\"0834\",\"099EE63D\",7\"\n";
+  redact_cell_info(cr);
+  CHECK_STR("cell ids", cr, "x\n+CEREG: 5,****,********,7\nI (1) m: \"+CEREG: 2,5,\"****\",\"********\",7\"\n");
+  char cp[] = "+CPSI: LTE,Online,454-03,0x834,******573,232,EUTRAN-BAND8,3550,3\n+CSQ: 31,99";
+  redact_long_numbers(cp);
+  redact_cell_info(cp);
+  CHECK_STR("cpsi", cp, "+CPSI: LTE,Online,454-03,*****,*********,232,EUTRAN-BAND8,****,3\n+CSQ: 31,99");
+
   if (failures) {
     printf("%d failure(s)\n", failures);
     return 1;

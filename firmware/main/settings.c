@@ -42,7 +42,7 @@ static const def_t DEFS[] = {
     {"w3_ssid", "Internet", "Wi-Fi 3 name", NULL, T_STR, "", 0, 32, NULL, false},
     {"w3_pass", "Internet", "Wi-Fi 3 password", NULL, T_SECRET, "", 0, 63, NULL, false},
     {"lte_en", "Internet", "4G data as fallback", "Used only when no Wi-Fi works. Needs the USB DIP switch set to modem <-> ESP32 and a SIM with data.", T_BOOL, "1", 0, 0, NULL, true},
-    {"apn", "Internet", "APN", "Empty = keep the modem's APN while it works; blank if the network refuses it.", T_STR, "", 0, 63, NULL, true},
+    {"apn", "Internet", "APN", "Empty = automatic: the modem's APN while it works, else the last one that worked, Android's APN for the SIM's network, or blank.", T_STR, "", 0, 63, NULL, true},
     {"apn_user", "Internet", "APN user", NULL, T_STR, "", 0, 63, NULL, true},
     {"apn_pass", "Internet", "APN password", NULL, T_SECRET, "", 0, 63, NULL, true},
     {"probe_url", "Internet", "Internet check URL", "Plain-HTTP URL that answers 204 when there is internet.", T_STR, "http://connectivitycheck.gstatic.com/generate_204", 10, 200, "url", false},

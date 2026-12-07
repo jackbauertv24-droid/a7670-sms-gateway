@@ -61,6 +61,10 @@ every start (including the last crash, if any), then only the new log lines, eve
 
 The same masking as the report applies; SMS text is never logged.
 
+## Mobile network APN
+
+LTE registration carries a data APN, and a network denies registration outright when that APN is wrong for the SIM. The modem stores the APN in its own memory across restarts and SIM changes, so a value left by other firmware or another SIM can block every network. With the APN setting empty (automatic), the gateway keeps the modem's APN while it registers; when the network denies registration it tries, a minute each, the APN that last worked for that SIM's network, the APN Android lists for it, and a blank APN (the network's default). The APN that registers is remembered per network. The table comes from Android's carrier database (LineageOS `android_vendor_apn`, Apache-2.0); refresh it with `tools/gen_apn_table.sh`.
+
 ## Privacy
 
 Reports mask phone numbers, IMEI and SIM ids, MAC addresses and Wi-Fi names, and never include SMS text.

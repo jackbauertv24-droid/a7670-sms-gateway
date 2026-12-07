@@ -94,6 +94,7 @@ static void put(sb_t *s, const char *t) {
 void report_redact(char *b) {
   redact_long_numbers(b);
   redact_macs(b);
+  redact_cell_info(b);
   static const char *const keys[] = {"w1_ssid", "w2_ssid", "w3_ssid", "ap_ssid"};
   char name[40];
   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {

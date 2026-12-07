@@ -50,3 +50,28 @@ void redact_word(char *s, const char *word) {
   if (wl < 3) return;  // too short to replace without mangling unrelated text
   for (char *p = strstr(s, word); p; p = strstr(p + wl, word)) memset(p, '*', wl);
 }
+
+// Cell location in registration reports, wherever they appear (the USB modem
+// library logs raw "+CEREG: 5,0834,099EE63D,7" lines): on a line that has one
+// of these prefixes, fields made only of hex digits (optionally 0x...) and at
+// least 4 long are masked. Short fields (status, access technology) stay.
+void redact_cell_info(char *s) {
+  static const char *const tags[] = {"+CEREG:", "+CREG:", "+CGREG:", "+CPSI:"};
+  for (size_t t = 0; t < sizeof(tags) / sizeof(tags[0]); t++) {
+    for (char *p = strstr(s, tags[t]); p; p = strstr(p, tags[t])) {
+      p += strlen(tags[t]);
+      char *end = p + strcspn(p, "\r\n");
+      while (p < end) {
+        while (p < end && (*p == ' ' || *p == ',' || *p == '"')) p++;
+        char *f = p;
+        while (p < end && *p != ',' && *p != '"') p++;
+        char *h = f;
+        if (p - f > 2 && h[0] == '0' && (h[1] == 'x' || h[1] == 'X')) h += 2;
+        int hex = p > h;
+        for (char *c = h; c < p && hex; c++) hex = hexd(*c) || *c == '*';
+        if (hex && p - f >= 4)
+          for (char *c = f; c < p; c++) *c = '*';
+      }
+    }
+  }
+}

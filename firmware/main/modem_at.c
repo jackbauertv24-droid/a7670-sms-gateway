@@ -16,7 +16,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "apn_table.h"
 #include "logupload.h"
+#include "nvs.h"
 #include "settings.h"
 #include "sms_pdu.h"
 #include "smsstore.h"
@@ -135,14 +137,13 @@ static int64_t boot_t[4];
 static unsigned modem_boots;
 static int64_t power_warned_us;
 static bool reset_requested;  // the next *ATREADY is our own AT+CRESET, not a power problem
-static int apn_tries;         // APN checks done since the modem started
 static bool apn_done;         // APN checked (and corrected if needed) since the modem started
+static void apn_reset(void);
 
 static void note_modem_boot(void) {
   int64_t now = esp_timer_get_time();
   static bool first_seen;
-  apn_tries = 0;
-  apn_done = false;
+  apn_reset();
   if (!first_seen && !st.alive) {  // the normal start after power-on
     first_seen = true;
     devlog("modem: started");
@@ -484,21 +485,29 @@ static void recover_locked(void) {
 // The APN the modem uses when it attaches to LTE. LTE attach carries a data
 // connection request, and a network refuses the whole registration (reported
 // as "denied") when that APN is wrong for the SIM. The modem keeps context 1
-// in its own memory across restarts, so a value left by earlier firmware or
-// another tool (for example China Mobile's "cmnet") can break other SIMs.
-// APN setting given: the modem must use it. Setting empty: keep what the
-// modem has while it works; if the network denies registration, switch to a
-// blank APN, which lets the network pick the SIM's default.
-static void ensure_apn_locked(void) {
-  char want[64], have[64] = "";
-  cfg_get("apn", want, sizeof(want));
-  if (strchr(want, '"')) want[0] = 0;
-  bool reg = reg_ok(st.reg_cs) || reg_ok(st.reg_eps);
-  bool denied = st.reg_cs == 3 || st.reg_eps == 3;
-  if (!want[0] && !reg && !denied) {
-    if (++apn_tries >= 20) apn_done = true;  // still searching after 5 minutes: leave it to the recovery steps
-    return;
-  }
+// in its own memory across restarts and SIM changes, so a value left by
+// earlier firmware or for another SIM (China Mobile's "cmnet" did exactly
+// this) breaks registration.
+//
+// APN setting given: the modem must use it. Setting empty (automatic): the
+// modem first tries what it has; while the network denies registration, the
+// gateway tries in turn the APN that last worked for this SIM's network
+// (remembered in flash), the one Android lists for it (apn_table.c), and a
+// blank APN (the network picks the SIM's default), a minute each. An APN that
+// registers is remembered for that network.
+static char apn_tried[4][64];
+static int apn_ntried;
+static int64_t apn_change_us;
+static bool apn_saved, apn_gave_up;
+
+static void apn_reset(void) {
+  apn_done = apn_saved = apn_gave_up = false;
+  apn_ntried = 0;
+  apn_change_us = 0;
+}
+
+static void stored_apn_locked(char *have, size_t cap) {
+  have[0] = 0;
   char *r = q("AT+CGDCONT?", 3000);
   const char *p = strstr(r, "+CGDCONT: 1,");
   if (p) {
@@ -507,26 +516,103 @@ static void ensure_apn_locked(void) {
     if (n >= sizeof(line)) n = sizeof(line) - 1;
     memcpy(line, p, n);
     line[n] = 0;
-    quoted(line, 1, have, sizeof(have));
+    quoted(line, 1, have, cap);
   }
   free(r);
-  apn_done = true;
-  if (!strcmp(have, want) || (!want[0] && reg)) {
-    devlog("modem: APN \"%s\" (%s)", have, want[0] ? "from settings" : reg ? "stored in the modem, works" : "blank");
-    return;
-  }
-  devlog("modem: APN stored in the modem is \"%s\"; %s, so setting \"%s\" and restarting the radio", have,
-         want[0] ? "the APN setting differs" : "the network denies registration", want);
+}
+
+static void set_apn_locked(const char *have, const char *apn, const char *why) {
+  devlog("modem: APN \"%s\" -> \"%s\" (%s); restarting the radio", have, apn, why);
   free(q("AT+CFUN=0", 15000));
   char c[96];
-  snprintf(c, sizeof(c), "AT+CGDCONT=1,\"IP\",\"%s\"", want);
+  snprintf(c, sizeof(c), "AT+CGDCONT=1,\"IP\",\"%s\"", apn);
   bool ok = false;
   free(cmd_locked(c, 5000, &ok));
   if (!ok) devlog("modem: the modem refused the APN change");
-  free(q("AT+CGDCONT?", 3000));
   free(q("AT+CFUN=1", 15000));
-  event_post("Changed the modem's stored APN (\"%s\" -> \"%s\")", have, want[0] ? want : "blank, network default");
+  apn_change_us = esp_timer_get_time();
   logupload_soon();
+}
+
+// The remembered APN for a network; false if none is remembered.
+static bool apn_memory(const char *plmn, char *out, size_t cap) {
+  out[0] = 0;
+  nvs_handle_t h;
+  if (nvs_open("apn", NVS_READONLY, &h) != ESP_OK) return false;
+  size_t len = cap;
+  bool found = nvs_get_str(h, plmn, out, &len) == ESP_OK;
+  if (!found) out[0] = 0;
+  nvs_close(h);
+  return found;
+}
+
+static void apn_remember(const char *plmn, const char *apn) {
+  char old[64];
+  if (apn_memory(plmn, old, sizeof(old)) && !strcmp(old, apn)) return;  // no flash write when nothing changed
+  nvs_handle_t h;
+  if (nvs_open("apn", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_str(h, plmn, apn);
+  nvs_commit(h);
+  nvs_close(h);
+  devlog("modem: remembered APN \"%s\" for network %s", apn, plmn);
+}
+
+static bool apn_was_tried(const char *a) {
+  for (int i = 0; i < apn_ntried; i++)
+    if (!strcmp(apn_tried[i], a)) return true;
+  return false;
+}
+
+static void apn_mark_tried(const char *a) {
+  if (apn_ntried < 4 && !apn_was_tried(a)) snprintf(apn_tried[apn_ntried++], sizeof(apn_tried[0]), "%s", a);
+}
+
+static void apn_step_locked(void) {
+  if (strcmp(st.sim, "READY")) return;
+  char want[64], have[64];
+  cfg_get("apn", want, sizeof(want));
+  if (strchr(want, '"')) want[0] = 0;
+  if (want[0]) {
+    if (apn_done) return;
+    apn_done = true;
+    stored_apn_locked(have, sizeof(have));
+    if (strcmp(have, want)) set_apn_locked(have, want, "from settings");
+    else devlog("modem: APN \"%s\" (from settings)", have);
+    return;
+  }
+  if (st.imsi[0] < '0' || st.imsi[0] > '9') return;  // SIM identity not read yet
+  char plmn[8];
+  const char *listed = apn_table_find(st.imsi, plmn, sizeof(plmn));
+  bool reg = reg_ok(st.reg_cs) || reg_ok(st.reg_eps);
+  if (reg) {
+    if (!apn_saved) {
+      apn_saved = true;
+      stored_apn_locked(have, sizeof(have));
+      devlog("modem: registered with APN \"%s\" (network %s; Android lists \"%s\")", have, plmn, listed ? listed : "none");
+      apn_remember(plmn, have);
+    }
+    return;
+  }
+  bool denied = st.reg_cs == 3 || st.reg_eps == 3;
+  int64_t now = esp_timer_get_time();
+  if (!denied || apn_gave_up || (apn_change_us && now - apn_change_us < 60LL * 1000000)) return;
+  stored_apn_locked(have, sizeof(have));
+  apn_mark_tried(have);
+  char mem[64];
+  if (!apn_memory(plmn, mem, sizeof(mem))) mem[0] = 0;
+  const char *cand[3] = {mem[0] ? mem : NULL, listed, ""};
+  static const char *const why[3] = {"last worked for this network", "Android's APN for this network",
+                                     "blank: the network picks the default"};
+  for (int i = 0; i < 3; i++) {
+    if (!cand[i] || apn_was_tried(cand[i])) continue;
+    apn_mark_tried(cand[i]);
+    devlog("modem: registration denied with APN \"%s\" on SIM network %s", have, plmn);
+    set_apn_locked(have, cand[i], why[i]);
+    return;
+  }
+  apn_gave_up = true;
+  devlog("modem: registration still denied after trying %d APNs; set the APN under Settings > Internet", apn_ntried);
+  event_post("Mobile network denies registration with every APN tried; set the SIM's APN under Settings > Internet");
 }
 
 static void read_sim_ids_locked(void);
@@ -566,7 +652,7 @@ static void refresh_locked(void) {
     quoted(v, 1, st.own_number, sizeof(st.own_number));
     free(r);
   }
-  if (!strcmp(st.sim, "READY") && !apn_done) ensure_apn_locked();
+  apn_step_locked();
   st.last_refresh_us = esp_timer_get_time();
   if ((st.reg_cs == 3 || st.reg_eps == 3) && !strcmp(st.sim, "READY") &&
       (!last_denied_diag_us || st.last_refresh_us - last_denied_diag_us > 3600LL * 1000000))
