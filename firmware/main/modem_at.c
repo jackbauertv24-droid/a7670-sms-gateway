@@ -134,15 +134,26 @@ static bool read_line(char *out, size_t cap, int wait_ms) {
 static int64_t boot_t[4];
 static unsigned modem_boots;
 static int64_t power_warned_us;
+static bool reset_requested;  // the next *ATREADY is our own AT+CRESET, not a power problem
+static int apn_tries;         // APN checks done since the modem started
+static bool apn_done;         // APN checked (and corrected if needed) since the modem started
+
 static void note_modem_boot(void) {
   int64_t now = esp_timer_get_time();
   static bool first_seen;
+  apn_tries = 0;
+  apn_done = false;
   if (!first_seen && !st.alive) {  // the normal start after power-on
     first_seen = true;
     devlog("modem: started");
     return;
   }
   first_seen = true;
+  if (reset_requested) {
+    reset_requested = false;
+    devlog("modem: restarted (requested by the gateway)");
+    return;
+  }
   modem_boots++;
   memmove(boot_t, boot_t + 1, sizeof(boot_t) - sizeof(boot_t[0]));
   boot_t[3] = now;
@@ -460,12 +471,63 @@ static void recover_locked(void) {
     radio_cycles++;
     devlog("modem: not registered for %lld s; radio off and on (try %d)", (now - unreg_since_us) / 1000000, radio_cycles);
     radio_restart_locked();
-  } else if (!last_reset_us || now - last_reset_us > 3600LL * 1000000) {
+  } else if (!last_reset_us || now - last_reset_us > 6 * 3600LL * 1000000) {
     last_reset_us = now;
     radio_cycles = 0;
     event_post("Mobile network not registered for %lld min; restarting the modem", (now - unreg_since_us) / 60000000);
+    reset_requested = true;
     free(q("AT+CRESET", 5000));
   }
+  logupload_soon();
+}
+
+// The APN the modem uses when it attaches to LTE. LTE attach carries a data
+// connection request, and a network refuses the whole registration (reported
+// as "denied") when that APN is wrong for the SIM. The modem keeps context 1
+// in its own memory across restarts, so a value left by earlier firmware (for
+// example China Mobile's "cmnet") breaks every other SIM. Empty setting = a
+// blank APN, which lets the network pick the SIM's default.
+
+static void ensure_apn_locked(void) {
+  apn_tries++;
+  char want[64], have[64] = "";
+  cfg_get("apn", want, sizeof(want));
+  if (strchr(want, '"')) want[0] = 0;
+  char *r = q("AT+CGDCONT?", 3000);
+  const char *p = strstr(r, "+CGDCONT: 1,");
+  if (p) {
+    char line[200];
+    size_t n = strcspn(p, "\n");
+    if (n >= sizeof(line)) n = sizeof(line) - 1;
+    memcpy(line, p, n);
+    line[n] = 0;
+    quoted(line, 1, have, sizeof(have));
+  }
+  free(r);
+  if (!p && !want[0]) {
+    // No context yet (the modem loads it after the SIM); look again, up to a minute.
+    if (apn_tries >= 4) {
+      apn_done = true;
+      devlog("modem: no APN stored in the modem; the network picks the default");
+    }
+    return;
+  }
+  apn_done = true;
+  if (p && !strcmp(have, want)) {
+    devlog("modem: APN \"%s\" (%s)", have, want[0] ? "from settings" : "blank: network default");
+    return;
+  }
+  devlog("modem: APN stored in the modem is \"%s\"; setting \"%s\" (%s) and restarting the radio", have, want,
+         want[0] ? "from settings" : "blank: network default");
+  free(q("AT+CFUN=0", 15000));
+  char c[96];
+  snprintf(c, sizeof(c), "AT+CGDCONT=1,\"IP\",\"%s\"", want);
+  bool ok = false;
+  free(cmd_locked(c, 5000, &ok));
+  if (!ok) devlog("modem: the modem refused the APN change");
+  free(q("AT+CGDCONT?", 3000));
+  free(q("AT+CFUN=1", 15000));
+  event_post("Corrected the modem's stored APN (\"%s\" -> \"%s\")", have, want[0] ? want : "network default");
   logupload_soon();
 }
 
@@ -506,6 +568,7 @@ static void refresh_locked(void) {
     quoted(v, 1, st.own_number, sizeof(st.own_number));
     free(r);
   }
+  if (!strcmp(st.sim, "READY") && !apn_done) ensure_apn_locked();
   st.last_refresh_us = esp_timer_get_time();
   if ((st.reg_cs == 3 || st.reg_eps == 3) && !strcmp(st.sim, "READY") &&
       (!last_denied_diag_us || st.last_refresh_us - last_denied_diag_us > 3600LL * 1000000))
