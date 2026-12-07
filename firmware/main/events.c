@@ -96,3 +96,17 @@ void events_mark_sent(int id) {
     if (evs[i].id == id) evs[i].sent = 1;
   xSemaphoreGive(mtx);
 }
+
+int events_next_after(int after, char *text, int tcap, char *detail, int dcap, long long *t) {
+  int best = 0;
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  for (int i = 0; i < MAX_EVENTS; i++)
+    if (evs[i].id > after && (!best || evs[i].id < best)) {
+      best = evs[i].id;
+      snprintf(text, tcap, "%s", evs[i].text);
+      snprintf(detail, dcap, "%s", evs[i].detail);
+      *t = (long long)evs[i].t;
+    }
+  xSemaphoreGive(mtx);
+  return best;
+}

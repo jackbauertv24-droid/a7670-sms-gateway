@@ -77,3 +77,8 @@ void battery_suspend(void) {
 void battery_resume(void) {
   if (!bus) battery_init();
 }
+
+float battery_volts(void) {
+  uint16_t v;
+  return dev && read_reg(0x02, &v) ? (float)(v * 78.125e-6) : -1.0f;
+}

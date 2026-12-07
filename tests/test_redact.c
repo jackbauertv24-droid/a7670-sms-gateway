@@ -51,6 +51,13 @@ int main(void) {
   redact_cell_info(cp);
   CHECK_STR("cpsi", cp, "+CPSI: LTE,Online,454-03,*****,*********,232,EUTRAN-BAND8,****,3\n+CSQ: 31,99");
 
+  char mg[] = "+CREG: 1,****,092D0F[   292.925] URC +CMTI: \"SM\",1";
+  redact_cell_info(mg);
+  CHECK_STR("merged line", mg, "+CREG: 1,****,******[   292.925] URC +CMTI: \"SM\",1");
+  char em[] = "550 <john.doe@gmail.com> unknown; me@x; a@b.c @ hi";
+  redact_emails(em);
+  CHECK_STR("emails", em, "550 <j*******@gmail.com> unknown; me@x; a@b.c @ hi");
+
   if (failures) {
     printf("%d failure(s)\n", failures);
     return 1;

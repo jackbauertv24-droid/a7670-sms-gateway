@@ -13,3 +13,6 @@ cJSON *events_json(void);
 // Takes the oldest not-yet-forwarded event text into `out`; returns 0 if none.
 int events_next_unsent(char *out, int cap, int *id);
 void events_mark_sent(int id);
+// The oldest event with an id above `after` (ids grow by one per event). Returns
+// its id, or 0 if there is none; copies its text, forward-only detail and time.
+int events_next_after(int after, char *text, int tcap, char *detail, int dcap, long long *t);

@@ -369,26 +369,13 @@ static bool reg_ok(int s) { return s == 1 || s == 5 || s == 6 || s == 7; }
 
 // Self-healing when the SIM is ready but the modem does not register (seen
 // after a SIM was taken out and put back while powered): after 3 minutes turn
-// the radio off and on; after two such tries restart the modem, at most hourly.
+// the radio off and on; after two such tries restart the modem, at most every
+// 6 hours. Alerts: mobile network lost for 3 minutes / back, SIM problem.
 static int64_t unreg_since_us, last_fix_us, last_reset_us;
 static int radio_cycles;
 static int prev_cs = -1, prev_eps = -1;
-
-// Registration experiment, once per start: phones are voice-centric and use
-// VoLTE; hotspots are data-centric. A module set voice-centric without working
-// voice on a network that has retired 2G/3G voice may be refused or give up
-// LTE. Try data-centric settings (27.007 AT+CEMODE / AT+CEUS) one at a time,
-// keep the first that registers, and restore the original if none does.
-static int orig_cemode = -1, orig_ceus = -1, exp_step = -1;
-static char exp_desc[24];
-
-static int read_setting(const char *cmd, const char *prefix) {
-  char v[40];
-  char *r = q(cmd, 3000);
-  field(r, prefix, v, sizeof(v));
-  free(r);
-  return v[0] >= '0' && v[0] <= '9' ? atoi(v) : -1;
-}
+static bool lost_posted, sim_bad_posted, sim_was_ready;
+static int sim_bad_reads;
 
 static void radio_restart_locked(void) {
   free(q("AT+CFUN=0", 15000));
@@ -396,45 +383,20 @@ static void radio_restart_locked(void) {
   free(q("AT+CFUN=1", 15000));
 }
 
-// Returns true if it did a step (the caller then waits for registration).
-static bool experiment_step_locked(void) {
-  char c[24];
-  if (exp_step == -1) {
-    static const char *const probes[] = {"AT+CEMODE=?", "AT+CEUS=?", "AT+CVDP?", "AT+CASIMS?", "AT+CIREG?", "AT+CAVIMS?"};
-    for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) free(q(probes[i], 3000));
-    orig_cemode = read_setting("AT+CEMODE?", "+CEMODE:");
-    orig_ceus = read_setting("AT+CEUS?", "+CEUS:");
-    devlog("modem: experiment: original EPS mode %d, usage setting %d", orig_cemode, orig_ceus);
-    exp_step = 0;
+static void sim_alerts(void) {
+  bool ready = !strcmp(st.sim, "READY");
+  if (ready) {
+    if (sim_bad_posted) event_post("SIM ready again");
+    sim_bad_posted = false;
+    sim_bad_reads = 0;
+    sim_was_ready = true;
+    return;
   }
-  for (; exp_step < 3; exp_step++) {
-    bool ok = false;
-    if (exp_step == 0 && orig_cemode >= 0 && orig_cemode != 2) snprintf(c, sizeof(c), "AT+CEMODE=2");
-    else if (exp_step == 1 && orig_ceus >= 0 && orig_ceus != 1) snprintf(c, sizeof(c), "AT+CEUS=1");
-    else if (exp_step == 2 && orig_cemode >= 0 && orig_cemode != 0) snprintf(c, sizeof(c), "AT+CEMODE=0");
-    else continue;
-    free(cmd_locked(c, 5000, &ok));
-    devlog("modem: experiment step %d: %s -> %s", exp_step + 1, c, ok ? "accepted" : "refused");
-    if (!ok) continue;
-    snprintf(exp_desc, sizeof(exp_desc), "%s", c + 3);
-    exp_step++;
-    radio_restart_locked();
-    return true;
+  // Two bad readings in a row (30 s), so a modem restart does not count.
+  if (sim_was_ready && !sim_bad_posted && ++sim_bad_reads >= 2) {
+    sim_bad_posted = true;
+    event_post("SIM problem: %.40s. SMS cannot arrive until it is fixed", st.sim[0] ? st.sim : "no answer");
   }
-  if (exp_step == 3) {
-    exp_step = 4;
-    devlog("modem: experiment: no setting helped; restoring the original settings");
-    if (orig_cemode >= 0) {
-      snprintf(c, sizeof(c), "AT+CEMODE=%d", orig_cemode);
-      free(q(c, 5000));
-    }
-    if (orig_ceus >= 0) {
-      snprintf(c, sizeof(c), "AT+CEUS=%d", orig_ceus);
-      free(q(c, 5000));
-    }
-    exp_desc[0] = 0;
-  }
-  return false;
 }
 
 static void recover_locked(void) {
@@ -447,28 +409,25 @@ static void recover_locked(void) {
     prev_cs = st.reg_cs;
     prev_eps = st.reg_eps;
   }
+  sim_alerts();
   if (ok || strcmp(st.sim, "READY")) {
-    if (ok && unreg_since_us) {
-      if (exp_desc[0]) {
-        event_post("Mobile network registered after changing the modem setting %s; keeping it", exp_desc);
-        devlog("modem: experiment SUCCESS with %s (original EPS mode %d, usage %d)", exp_desc, orig_cemode, orig_ceus);
-        exp_step = 4;  // done: keep this setting
-        exp_desc[0] = 0;
-      } else {
-        event_post("Mobile network registered again");
-      }
-    }
+    if (ok && lost_posted) event_post("Mobile network back (%s)", st.oper[0] ? st.oper : "registered");
+    if (ok) lost_posted = false;
     unreg_since_us = 0;
     radio_cycles = 0;
     return;
   }
   if (!unreg_since_us) unreg_since_us = now;
-  if (now - unreg_since_us < 180LL * 1000000 || (last_fix_us && now - last_fix_us < 300LL * 1000000)) return;
+  if (now - unreg_since_us < 180LL * 1000000) return;
+  if (!lost_posted) {
+    lost_posted = true;
+    int s = st.reg_eps >= 0 ? st.reg_eps : st.reg_cs;
+    event_post("Mobile network lost for 3 min (%s): SMS cannot arrive until it is back", reg_name(s));
+  }
+  if (last_fix_us && now - last_fix_us < 300LL * 1000000) return;
   last_fix_us = now;
   if (!last_denied_diag_us || now - last_denied_diag_us > 3600LL * 1000000) diagnose_denied_locked();
-  if (exp_step < 4 && (st.reg_cs == 3 || st.reg_eps == 3 || st.reg_eps == 11 || exp_step >= 0) && experiment_step_locked()) {
-    // a setting was changed and the radio restarted; wait for the result
-  } else if (radio_cycles < 2) {
+  if (radio_cycles < 2) {
     radio_cycles++;
     devlog("modem: not registered for %lld s; radio off and on (try %d)", (now - unreg_since_us) / 1000000, radio_cycles);
     radio_restart_locked();
@@ -517,6 +476,14 @@ static void stored_apn_locked(char *have, size_t cap) {
     memcpy(line, p, n);
     line[n] = 0;
     quoted(line, 1, have, cap);
+    // After attach the modem reports the full network name of the APN
+    // ("mobile.three.com.hk.MNC003.MCC454.GPRS"); keep the part a user would type.
+    for (char *s = have; *s; s++)
+      if (s[0] == '.' && tolower((unsigned char)s[1]) == 'm' && tolower((unsigned char)s[2]) == 'n' &&
+          tolower((unsigned char)s[3]) == 'c' && isdigit((unsigned char)s[4])) {
+        *s = 0;
+        break;
+      }
   }
   free(r);
 }
@@ -859,7 +826,8 @@ static void poll_sms_locked(void) {
     int have = 0;
     for (int k = i; k < n; k++) {
       sms_t *o = L[k].m;
-      if (!o || o->concat_ref != m->concat_ref || strcmp(o->sender, m->sender)) continue;
+      if (!o || o->concat_ref != m->concat_ref || o->concat_total != m->concat_total || strcmp(o->sender, m->sender))
+        continue;
       int s = o->concat_seq - 1;
       if (s >= 0 && s < 16 && !part[s]) {
         part[s] = o;
@@ -890,7 +858,8 @@ static void poll_sms_locked(void) {
     }
     // Mark all parts of this message as handled for this pass.
     for (int k = i; k < n; k++)
-      if (L[k].m && L[k].m->concat_ref == m->concat_ref && !strcmp(L[k].m->sender, m->sender) && L[k].m != m) {
+      if (L[k].m && L[k].m->concat_ref == m->concat_ref && L[k].m->concat_total == m->concat_total &&
+          !strcmp(L[k].m->sender, m->sender) && L[k].m != m) {
         free(L[k].m);
         L[k].m = NULL;
       }
@@ -1109,6 +1078,19 @@ void modem_radio(int *csq, char *oper, size_t ocap, char *cpsi, size_t ccap) {
   if (csq) *csq = st.csq;
   if (oper) snprintf(oper, ocap, "%s", st.oper);
   if (cpsi) snprintf(cpsi, ccap, "%s", st.cpsi);
+  xSemaphoreGive(lock);
+}
+
+void modem_brief(char *out, size_t cap) {
+  if (!lock_brief()) {
+    snprintf(out, cap, "modem busy");
+    return;
+  }
+  int s = reg_ok(st.reg_eps) ? st.reg_eps : reg_ok(st.reg_cs) ? st.reg_cs : st.reg_eps;
+  char sig[24] = "unknown";
+  if (st.csq >= 0 && st.csq < 99) snprintf(sig, sizeof(sig), "%d dBm", -113 + 2 * st.csq);
+  snprintf(out, cap, "SIM %s, %s on %s, signal %s", st.sim[0] ? st.sim : "?", reg_name(s), st.oper[0] ? st.oper : "no network",
+           sig);
   xSemaphoreGive(lock);
 }
 

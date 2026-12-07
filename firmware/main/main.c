@@ -23,8 +23,10 @@
 #include "netmgr.h"
 #include "nvs_flash.h"
 #include "lastlog.h"
+#include "forward.h"
 #include "logupload.h"
 #include "ota.h"
+#include "report.h"
 #include "settings.h"
 #include "smsstore.h"
 #include "web.h"
@@ -81,7 +83,9 @@ void app_main(void) {
   lte_start();
   ota_start();
   logupload_start();
-  event_post("Started %s (build %d)%s", FW_VERSION, FW_BUILD, cfg_bool("setup_done") ? "" : ", first-run setup pending");
+  forward_start();
+  event_post("Started %s (build %d) after %s%s", FW_VERSION, FW_BUILD, report_reset_reason(),
+             cfg_bool("setup_done") ? "" : ", first-run setup pending");
 
   // Keep this firmware only if it runs for a minute; otherwise the bootloader
   // goes back to the previous one on the next reset (and OTA skips this build).
@@ -95,6 +99,7 @@ void app_main(void) {
   // Memory guard: internal RAM running out silently broke Wi-Fi, 4G and the
   // camera in the predecessor project, so say so as soon as it gets tight.
   bool warned = false, modem_warned = false;
+  bool battery_low = false;
   unsigned ticks = 0;
   for (;;) {
     int64_t busy = modem_busy_ms();
@@ -109,6 +114,14 @@ void app_main(void) {
       battery_summary(b, sizeof(b));
       b[strcspn(b, "\n")] = 0;
       devlog("%s", b);
+    }
+    // Low battery: once below 3.45 V, again only after it has been above 3.7 V.
+    float v = battery_volts();
+    if (v > 0 && v < 3.45f && !battery_low) {
+      battery_low = true;
+      event_post("Battery low (%.2f V): connect the charger or the board will switch off", v);
+    } else if (v > 3.7f) {
+      battery_low = false;
     }
     size_t low = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     if (!warned && low < 20 * 1024) {

@@ -28,6 +28,8 @@ void modem_radio(int *csq, char *oper, size_t ocap, char *cpsi, size_t ccap);
 // Own number as read from the SIM (+CNUM), "" if unknown.
 void modem_own_number(char *out, size_t cap);
 void modem_status_json(cJSON *root);
+// One line for messages: SIM state, registration, operator and signal.
+void modem_brief(char *out, size_t cap);
 // Short summary for the report.
 void modem_summary(char *out, size_t cap);
 

@@ -55,6 +55,7 @@ void redact_word(char *s, const char *word) {
 // library logs raw "+CEREG: 5,0834,099EE63D,7" lines): on a line that has one
 // of these prefixes, fields made only of hex digits (optionally 0x...) and at
 // least 4 long are masked. Short fields (status, access technology) stay.
+// A field also ends at a space or "[", where another log line got appended.
 void redact_cell_info(char *s) {
   static const char *const tags[] = {"+CEREG:", "+CREG:", "+CGREG:", "+CPSI:"};
   for (size_t t = 0; t < sizeof(tags) / sizeof(tags[0]); t++) {
@@ -64,7 +65,11 @@ void redact_cell_info(char *s) {
       while (p < end) {
         while (p < end && (*p == ' ' || *p == ',' || *p == '"')) p++;
         char *f = p;
-        while (p < end && *p != ',' && *p != '"') p++;
+        while (p < end && *p != ',' && *p != '"' && *p != ' ' && *p != '[') p++;
+        if (p == f) {  // a lone separator such as the "[" of a log line merged onto this one
+          p++;
+          continue;
+        }
         char *h = f;
         if (p - f > 2 && h[0] == '0' && (h[1] == 'x' || h[1] == 'X')) h += 2;
         int hex = p > h;
@@ -73,5 +78,25 @@ void redact_cell_info(char *s) {
           for (char *c = f; c < p; c++) *c = '*';
       }
     }
+  }
+}
+
+static int local_ch(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+         c == '%' || c == '+' || c == '-';
+}
+
+void redact_emails(char *s) {
+  for (char *at = strchr(s, '@'); at; at = strchr(at + 1, '@')) {
+    char *b = at;
+    while (b > s && local_ch(b[-1])) b--;
+    char *d = at + 1;
+    int dot = 0;
+    while ((*d >= 'a' && *d <= 'z') || (*d >= 'A' && *d <= 'Z') || (*d >= '0' && *d <= '9') || *d == '.' || *d == '-') {
+      if (*d == '.' && d > at + 1) dot = 1;
+      d++;
+    }
+    if (at - b < 2 || !dot) continue;
+    for (char *c = b + 1; c < at; c++) *c = '*';  // keep the first character and the domain
   }
 }

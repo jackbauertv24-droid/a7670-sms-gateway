@@ -18,6 +18,7 @@
 #include "mbedtls/base64.h"
 #include "modem_at.h"
 #include "netmgr.h"
+#include "forward.h"
 #include "logupload.h"
 #include "ota.h"
 #include "report.h"
@@ -27,6 +28,16 @@
 extern const char index_html_start[] asm("_binary_index_html_start");
 
 static httpd_handle_t server;
+
+// Cross-site request forgery: a web page the admin visits could make the
+// browser POST here with the saved login. Browsers only send a custom header
+// from another site after a CORS preflight, which this server never allows,
+// so every POST must carry it (the admin page always does).
+static bool csrf_ok(httpd_req_t *req) {
+  if (req->method != HTTP_POST) return true;
+  char v[16];
+  return httpd_req_get_hdr_value_str(req, "X-Requested-With", v, sizeof(v)) == ESP_OK && !strcmp(v, "sms-gateway");
+}
 
 static esp_err_t auth(httpd_req_t *req) {
   char hdr[200];
@@ -38,7 +49,13 @@ static esp_err_t auth(httpd_req_t *req) {
       char want[100], pass[70];
       cfg_get("adm_pass", pass, sizeof(pass));
       snprintf(want, sizeof(want), "admin:%s", pass);
-      if (!strcmp((char *)dec, want)) return ESP_OK;
+      if (!strcmp((char *)dec, want)) {
+        if (csrf_ok(req)) return ESP_OK;
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"message\":\"Refused: the request did not come from the admin page. Reload the page and try again.\"}");
+        return ESP_FAIL;
+      }
     }
   }
   httpd_resp_set_status(req, "401 Unauthorized");
@@ -437,6 +454,32 @@ static esp_err_t h_logs_upload(httpd_req_t *req) {
   return send_result(req, true, "Uploading a full report; watch Status > Firmware.");
 }
 
+// POST {ch: "tg"|"em"|"wh"|"nt"}: sends a test message with the saved settings.
+static esp_err_t h_fwd_test(httpd_req_t *req) {
+  if (gate(req) != ESP_OK) return ESP_OK;
+  char *b = read_body(req, 256);
+  cJSON *o = b ? cJSON_Parse(b) : NULL;
+  free(b);
+  char ch[8] = "";
+  const char *v = o ? cJSON_GetStringValue(cJSON_GetObjectItem(o, "ch")) : NULL;
+  if (v) snprintf(ch, sizeof(ch), "%s", v);
+  cJSON_Delete(o);
+  char msg[220];
+  bool ok = forward_test(ch, msg, sizeof(msg));
+  return send_result(req, ok, msg);
+}
+
+static esp_err_t h_fwd_chats(httpd_req_t *req) {
+  if (gate(req) != ESP_OK) return ESP_OK;
+  char err[200] = "";
+  cJSON *arr = forward_tg_chats(err, sizeof(err));
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddBoolToObject(o, "ok", arr != NULL);
+  cJSON_AddStringToObject(o, "message", err);
+  if (arr) cJSON_AddItemToObject(o, "chats", arr);
+  return send_json(req, o);
+}
+
 // Anything unknown goes to the admin app.
 static esp_err_t h_any(httpd_req_t *req) {
   httpd_resp_set_status(req, "302 Found");
@@ -481,6 +524,8 @@ void web_start(void) {
       {"/api/update", HTTP_POST, h_update},
       {"/api/ota", HTTP_POST, h_ota_post},
       {"/api/logs/upload", HTTP_POST, h_logs_upload},
+      {"/api/fwd/test", HTTP_POST, h_fwd_test},
+      {"/api/fwd/chats", HTTP_GET, h_fwd_chats},
       {"/api/reboot", HTTP_POST, h_reboot},
       {"/api/wifi/scan", HTTP_GET, h_scan},
       {"/api/wifi/reconnect", HTTP_POST, h_wifi_reconnect},

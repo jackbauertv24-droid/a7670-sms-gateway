@@ -19,6 +19,7 @@
 #include "events.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "forward.h"
 #include "lastlog.h"
 #include "logupload.h"
 #include "lte.h"
@@ -29,7 +30,7 @@
 #include "settings.h"
 #include "smsstore.h"
 
-static const char *reset_reason(void) {
+const char *report_reset_reason(void) {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "power on";
     case ESP_RST_SW: return "software restart";
@@ -51,7 +52,7 @@ cJSON *status_json(void) {
   cJSON_AddStringToObject(b, "commit", FW_COMMIT);
   cJSON_AddStringToObject(b, "built", FW_BUILT);
   cJSON_AddNumberToObject(b, "uptime_s", (double)(esp_timer_get_time() / 1000000));
-  cJSON_AddStringToObject(b, "reset_reason", reset_reason());
+  cJSON_AddStringToObject(b, "reset_reason", report_reset_reason());
   cJSON_AddNumberToObject(b, "internal_kb", (double)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
   cJSON_AddNumberToObject(b, "internal_min_kb", (double)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
   cJSON_AddNumberToObject(b, "psram_kb", (double)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
@@ -70,6 +71,7 @@ cJSON *status_json(void) {
   modem_status_json(root);
   ota_status_json(root);
   logupload_status_json(root);
+  forward_status_json(root);
   battery_status_json(root);
   cJSON_AddItemToObject(root, "events", events_json());
   return root;
@@ -95,6 +97,7 @@ void report_redact(char *b) {
   redact_long_numbers(b);
   redact_macs(b);
   redact_cell_info(b);
+  redact_emails(b);
   static const char *const keys[] = {"w1_ssid", "w2_ssid", "w3_ssid", "ap_ssid"};
   char name[40];
   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
@@ -126,7 +129,7 @@ char *report_build(void) {
   esp_chip_info(&ci);
   const esp_partition_t *run = esp_ota_get_running_partition();
   snprintf(line, sizeof(line), "chip: esp32s3 rev %d; running from %s; reset: %s; uptime %lld s\n", ci.revision,
-           run ? run->label : "?", reset_reason(), esp_timer_get_time() / 1000000);
+           run ? run->label : "?", report_reset_reason(), esp_timer_get_time() / 1000000);
   put(&s, line);
   report_memory(line, sizeof(line));
   put(&s, line);
@@ -167,6 +170,8 @@ char *report_build(void) {
   ota_summary(sum, 2048);
   put(&s, sum);
   logupload_summary(sum, 2048);
+  put(&s, sum);
+  forward_summary(sum, 2048);
   put(&s, sum);
   battery_summary(sum, 2048);
   put(&s, sum);
@@ -209,7 +214,7 @@ char *report_build_brief(const char *newlog, bool lost) {
   char when[32];
   strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm);
   snprintf(line, sizeof(line), "=== a7670-sms-gateway log ===\nfirmware: %s (build %d)\ntime: %s; uptime %lld s; reset: %s\n",
-           FW_VERSION, FW_BUILD, when, esp_timer_get_time() / 1000000, reset_reason());
+           FW_VERSION, FW_BUILD, when, esp_timer_get_time() / 1000000, report_reset_reason());
   put(&s, line);
   report_memory(line, sizeof(line));
   put(&s, line);
@@ -226,6 +231,8 @@ char *report_build_brief(const char *newlog, bool lost) {
     ota_summary(sum, 2048);
     put(&s, sum);
     logupload_summary(sum, 2048);
+    put(&s, sum);
+    forward_summary(sum, 2048);
     put(&s, sum);
     battery_summary(sum, 2048);
     put(&s, sum);

@@ -18,6 +18,8 @@ void redact_macs(char *s);
 void redact_word(char *s, const char *word);
 // Masks cell location fields in +CEREG/+CREG/+CGREG/+CPSI lines.
 void redact_cell_info(char *s);
+// Masks the part before "@" of email addresses, except its first character.
+void redact_emails(char *s);
 
 #ifdef __cplusplus
 }

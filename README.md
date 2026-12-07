@@ -13,9 +13,9 @@ SMS features and applying its lessons (internal-RAM budget, private-by-design re
 |---|---|---|
 | 1 | SMS store and manager, admin page with first-run setup, Wi-Fi with 4G fallback, **signed OTA** (dev mode by default), memory guard | done (v0.1.0) |
 | 2 | Automatic log upload to a private repository (masked, never SMS text); admin page also at `smsgateway.local` on the home Wi-Fi | done (v0.2.0) |
-| 3 | Forwarding: Telegram and email, with queue, rules and templates | planned |
-| 4 | Forwarding: signed webhook and MQTT | planned |
-| 5 | Forwarding: ntfy, Pushover, Bark, Gotify, Discord, Slack, SMS to another number | planned |
+| 3 | Forwarding to Telegram, email, signed webhook and ntfy, with a durable queue, sender filters, board alerts and a daily status message; automatic APN | done (v0.3.0) |
+| 4 | Forwarding: MQTT | planned |
+| 5 | Forwarding: Pushover, Bark, Gotify, Discord, Slack, SMS to another number | planned |
 | 6 | SIM extras: prepaid keep-alive, USSD balance, missed-call alerts, daily health message | planned |
 
 ## Updates
@@ -60,6 +60,28 @@ every start (including the last crash, if any), then only the new log lines, eve
    the result.
 
 The same masking as the report applies; SMS text is never logged.
+
+## Forwarding
+
+Every SMS saved on the board is sent to each channel switched on under **Settings**: **Telegram** (bot token and
+chat id; *Find my chat id* fills it in), **Email** (any SMTP server; port 465 TLS or 587 STARTTLS; Gmail and
+Outlook need an app password), **Webhook** (JSON POST, optionally signed with `X-Signature: sha256=<HMAC-SHA256>`)
+and **ntfy** (push notifications in a browser or the ntfy app, no account). Each channel has a *Send a test* button.
+
+- **Nothing is lost.** Each channel remembers, in flash, the last SMS it delivered; whatever arrives while the
+  internet or the service is down is sent afterwards, in order. Failures are retried after 30 s, doubling up to
+  30 min; an SMS that still fails after 8 tries is skipped with an alert (it stays on the board).
+- **Login codes** are shown on their own line (tap to copy in Telegram).
+- **Filters:** only SMS with a login code; only or never from senders containing given text.
+- **Board alerts** (on by default): restarts and why, mobile network lost for 3 min / back, SIM problems, low
+  battery, forwarding given up. A **daily status message** (09:00 by default) shows the board is alive.
+- Switching a channel on starts from new messages; it does not replay the inbox.
+
+Webhook body: `{"type":"sms","device":...,"id":7,"from":"+852...","text":"...","sent":"...","parts":1,"code":"123456"|null,"time":<unix>,"local_time":"..."}`;
+alerts have `"type":"event"` and `text`.
+
+The admin page only accepts changes sent by the page itself (a custom header that other web sites cannot add),
+so a malicious site cannot use a logged-in browser to change settings or send SMS.
 
 ## Mobile network APN
 

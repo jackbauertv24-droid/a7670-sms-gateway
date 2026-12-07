@@ -8,17 +8,37 @@
 #include <unistd.h>
 
 #include "devlog.h"
+#include "events.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "forward.h"
+#include "logupload.h"
 #include "settings.h"
 #include "textutil.h"
 
 #define FILE_CUR "/data/sms.jsonl"
 #define FILE_OLD "/data/sms.old.jsonl"
+#define FILE_OLD2 "/data/sms.old2.jsonl"
 #define ROTATE_BYTES (512 * 1024)
+
+// Inbox files, oldest first: up to three generations of 512 KB (thousands of
+// messages). Only when all are full is the oldest generation removed.
+static const char *const INBOX[] = {FILE_OLD2, FILE_OLD, FILE_CUR};
+#define N_INBOX 3
+
+static int count_lines(const char *path) {
+  int n = 0;
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
+  char line[256];
+  while (fgets(line, sizeof(line), f))
+    if (strchr(line, '\n')) n++;
+  fclose(f);
+  return n;
+}
 
 static SemaphoreHandle_t mtx;
 static uint32_t last_id;
@@ -40,14 +60,8 @@ void smsstore_init(void) {
     nvs_get_u32(h, "last_id", &last_id);
     nvs_close(h);
   }
-  FILE *f = fopen(FILE_CUR, "r");
-  if (f) {
-    char line[256];
-    while (fgets(line, sizeof(line), f))
-      if (strchr(line, '\n')) count++;
-    fclose(f);
-  }
-  devlog("sms store: last id %lu, %d in current file", (unsigned long)last_id, count);
+  for (int i = 0; i < N_INBOX; i++) count += count_lines(INBOX[i]);
+  devlog("sms store: last id %lu, %d on the board", (unsigned long)last_id, count);
 }
 
 bool sms_match_code(const char *from, const char *text, char *code, size_t cap) {
@@ -64,10 +78,14 @@ uint32_t smsstore_add(const char *from, const char *sent, const char *text, int 
   bool otp = sms_match_code(from, text, code, sizeof(code));
   xSemaphoreTake(mtx, portMAX_DELAY);
   struct stat sb;
+  int dropped = 0;
   if (stat(FILE_CUR, &sb) == 0 && sb.st_size > ROTATE_BYTES) {
-    unlink(FILE_OLD);
+    dropped = count_lines(FILE_OLD2);
+    unlink(FILE_OLD2);
+    rename(FILE_OLD, FILE_OLD2);
     rename(FILE_CUR, FILE_OLD);
-    count = 0;
+    count -= dropped;
+    if (count < 0) count = 0;
   }
   uint32_t id = last_id + 1;
   cJSON *o = cJSON_CreateObject();
@@ -106,7 +124,12 @@ uint32_t smsstore_add(const char *from, const char *sent, const char *text, int 
     snprintf(r->text, sizeof(r->text), "%s", text);
   }
   xSemaphoreGive(mtx);
+  if (dropped) event_post("SMS store full: removed the oldest %d messages from the board", dropped);
   if (ok) devlog("sms store: saved #%lu (%d part(s)%s)", (unsigned long)id, parts, otp ? ", login code" : "");
+  if (ok) {
+    forward_kick();
+    logupload_soon();  // the log says that an SMS arrived; never its text
+  }
   else devlog("sms store: WRITE FAILED, message stays on the SIM");
   return ok ? id : 0;
 }
@@ -131,13 +154,13 @@ static bool parse_line(const char *line, sms_rec_t *rec) {
   return true;
 }
 
-// Reads every line of both files (old first) and calls cb; stops if cb returns false.
-static void scan(bool (*cb)(const char *line, void *ctx), void *ctx) {
-  const char *files[2] = {FILE_OLD, FILE_CUR};
+// Reads every line of the inbox files and calls cb; stops if cb returns false.
+// Files go oldest first, or newest first (lines within a file stay in order).
+static void scan_dir(bool (*cb)(const char *line, void *ctx), void *ctx, bool newest_first) {
   size_t cap = 24 * 1024;
   char *line = malloc(cap);
-  for (int i = 0; i < 2 && line; i++) {
-    FILE *f = fopen(files[i], "r");
+  for (int k = 0; k < N_INBOX && line; k++) {
+    FILE *f = fopen(INBOX[newest_first ? N_INBOX - 1 - k : k], "r");
     if (!f) continue;
     bool go = true;
     while (go && fgets(line, cap, f)) go = cb(line, ctx);
@@ -146,6 +169,8 @@ static void scan(bool (*cb)(const char *line, void *ctx), void *ctx) {
   }
   free(line);
 }
+
+static void scan(bool (*cb)(const char *line, void *ctx), void *ctx) { scan_dir(cb, ctx, false); }
 
 typedef struct {
   uint32_t id;
@@ -164,7 +189,7 @@ static bool find_cb(const char *line, void *vctx) {
 bool smsstore_get(uint32_t id, sms_rec_t *rec) {
   find_ctx_t c = {id, rec, false};
   xSemaphoreTake(mtx, portMAX_DELAY);
-  scan(find_cb, &c);
+  scan_dir(find_cb, &c, true);  // recent messages are asked for most
   xSemaphoreGive(mtx);
   return c.found;
 }
@@ -224,6 +249,7 @@ bool sms_wait_code(int64_t since_us, int timeout_s, char *code, size_t cap) {
 // ---------- SMS manager ----------
 
 #define SENT_FILE "/data/sms_sent.jsonl"
+#define SENT_OLD "/data/sms_sent.old.jsonl"
 static uint32_t sent_last, seen_id;
 static bool sent_loaded;
 
@@ -253,7 +279,10 @@ uint32_t smsstore_add_sent(const char *to, const char *text, int parts, bool ok,
     sent_loaded = true;
   }
   struct stat sb;
-  if (stat(SENT_FILE, &sb) == 0 && sb.st_size > ROTATE_BYTES) unlink(SENT_FILE);
+  if (stat(SENT_FILE, &sb) == 0 && sb.st_size > ROTATE_BYTES) {
+    unlink(SENT_OLD);
+    rename(SENT_FILE, SENT_OLD);
+  }
   uint32_t id = sent_last + 1;
   cJSON *o = cJSON_CreateObject();
   cJSON_AddNumberToObject(o, "id", id);
@@ -280,8 +309,10 @@ uint32_t smsstore_add_sent(const char *to, const char *text, int parts, bool ok,
 cJSON *smsstore_list_sent_json(int limit) {
   cJSON *arr = cJSON_CreateArray();
   xSemaphoreTake(mtx, portMAX_DELAY);
-  FILE *f = fopen(SENT_FILE, "r");
-  if (f) {
+  static const char *const files[] = {SENT_OLD, SENT_FILE};
+  for (int i = 0; i < 2; i++) {
+    FILE *f = fopen(files[i], "r");
+    if (!f) continue;
     char *line = malloc(16 * 1024);
     while (line && fgets(line, 16 * 1024, f)) {
       cJSON *o = cJSON_Parse(line);
@@ -339,12 +370,10 @@ int smsstore_delete(const char *box, const uint32_t *ids, int n) {
   int removed = 0;
   xSemaphoreTake(mtx, portMAX_DELAY);
   if (!strcmp(box, "out")) {
-    removed = rewrite_without(SENT_FILE, ids, n);
+    removed = rewrite_without(SENT_OLD, ids, n) + rewrite_without(SENT_FILE, ids, n);
   } else {
-    removed = rewrite_without(FILE_OLD, ids, n);
-    int r2 = rewrite_without(FILE_CUR, ids, n);
-    removed += r2;
-    count -= r2;
+    for (int i = 0; i < N_INBOX; i++) removed += rewrite_without(INBOX[i], ids, n);
+    count -= removed;
     if (count < 0) count = 0;
   }
   xSemaphoreGive(mtx);

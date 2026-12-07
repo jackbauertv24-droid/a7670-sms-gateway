@@ -69,6 +69,7 @@ details summary{cursor:pointer;color:var(--acc);margin-top:8px}
 <section id="p-status" class="hidden">
   <div class="card"><h2>Internet</h2><table id="t_net"></table></div>
   <div class="card"><h2>Modem &amp; SIM</h2><table id="t_modem"></table></div>
+  <div class="card"><h2>Forwarding</h2><table id="t_fwd"></table><button class="sec" onclick="go('settings')">Set up channels</button></div>
   <div class="card"><h2>Firmware</h2><table id="t_fw"></table><button class="sec" onclick="go('updates')">Updates</button></div>
   <div class="card"><h2>Board</h2><table id="t_board"></table></div>
   <div class="card"><h2>Recent events</h2><div id="events" class="mut">–</div></div>
@@ -167,7 +168,8 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;',
 const row=(k,v,c)=>'<tr><td>'+k+'</td><td class="'+(c||'')+'">'+v+'</td></tr>';
 const ago=t=>{if(!t||t<1600000000)return '–';const s=Math.round(Date.now()/1000-t);return s<60?s+' s ago':s<3600?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago'};
 const dur=s=>s<60?s+' s':s<3600?Math.floor(s/60)+' min':Math.floor(s/3600)+' h '+Math.floor(s%3600/60)+' min';
-async function api(path,opt){const r=await fetch(path,opt);if(r.status==403){showSetup();throw new Error('setup')}return r}
+const XH={'X-Requested-With':'sms-gateway'};
+async function api(path,opt){if(opt&&opt.method=='POST')opt.headers=Object.assign({},opt.headers||{},XH);const r=await fetch(path,opt);if(r.status==403){showSetup();throw new Error('setup')}return r}
 async function jpost(path,body){const r=await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:body==null?'':(typeof body=='string'?body:JSON.stringify(body))});return r.json()}
 function msg(id,t,cls){const e=$(id);e.textContent=t||'';e.className='msg '+(cls||'')}
 
@@ -211,6 +213,7 @@ async function tick(){
       +row('Internal RAM',b.internal_kb+' KB free (lowest '+b.internal_min_kb+' KB)',b.internal_min_kb<20?'bad':'')
       +row('Battery',st.battery.found?(st.battery.volts||0).toFixed(2)+' V · '+Math.min(100,Math.round(st.battery.percent||0))+' %'+((st.battery.rate_pct_h||0)>0.5?' · charging':(st.battery.rate_pct_h||0)<-0.5?' · draining':''):'gauge not found')
       +row('Storage',b.storage_used_kb+' / '+b.storage_total_kb+' KB')+row('Messages on board',b.sms_stored);
+    renderFwd();
     badge();$('events').innerHTML=st.events.length?st.events.map(e=>'<div class="ev"><span class="mut">'+ago(e.t)+'</span> · '+esc(e.text)+'</div>').join(''):'none yet';
     if(page=='updates')renderOta();
   }catch(e){$('dot').style.background='var(--mut)'}
@@ -224,13 +227,20 @@ function renderOta(){
     +row('Last check',o.last_check?ago(o.last_check):'not yet')+(o.mode!='off'&&o.next_check_s>0?row('Next check','in '+dur(Math.round(o.next_check_s))):'');
   $('ota_bar').classList.toggle('hidden',o.progress<0);$('ota_fill').style.width=Math.max(0,o.progress)+'%';
 }
+function renderFwd(){const f=st.forward;if(!f)return;const on=f.channels.filter(c=>c.on);
+  $('t_fwd').innerHTML=!f.on?row('Forwarding','off (Settings › Forwarding)','warn'):!on.length?row('Channels','none switched on yet — Settings › Telegram, Email, Webhook or ntfy','warn')
+    :on.map(c=>row(esc(c.name),(c.error?esc(c.error)+(c.retry_in_s?' · retry in '+dur(c.retry_in_s):''):c.last_ok?'ok · last '+ago(c.last_ok):'waiting for the first message')+' · '+c.sent+' sent'+(c.pending?' · '+c.pending+' waiting':'')+(c.skipped?' · '+c.skipped+' filtered':''),c.error?'bad':'ok')).join('')}
+async function ftest(ch){msg('ft_'+ch,'Sending… (up to 30 s)');try{const r=await jpost('/api/fwd/test',{ch});msg('ft_'+ch,r.message,r.ok?'ok':'bad')}catch(e){msg('ft_'+ch,'Failed: '+e,'bad')}}
+async function chats(){msg('ft_tg','Asking Telegram…');try{const r=await (await api('/api/fwd/chats')).json();
+  if(!r.ok)return msg('ft_tg',r.message,'bad');if(!r.chats.length)return msg('ft_tg','No chats yet: send any message to your bot in Telegram, then press this again.','bad');
+  const c=r.chats[0];$('s_tg_chat').value=c.id;msg('ft_tg','Found: '+r.chats.map(x=>x.id+' '+x.name+' ('+x.type+')').join(', ')+'\nFilled in '+c.id+'. Press Save settings.','ok')}catch(e){msg('ft_tg','Failed: '+e,'bad')}}
 async function logsNow(){const r=await jpost('/api/logs/upload',{});msg('lg_msg',r.message,r.ok?'ok':'bad');setTimeout(tick,3000)}
 async function otaAct(a){const r=await jpost('/api/ota',{action:a});msg('ota_msg',r.message,r.ok?'ok':'bad');setTimeout(tick,1500)}
 
 async function doSetup(){
   const a=$('su_adm').value,s=$('su_ssid').value,p=$('su_ap').value;
   if(a.length<8||p.length<8)return msg('su_msg','Passwords need at least 8 characters.','bad');
-  const r=await (await fetch('/api/setup',{method:'POST',body:JSON.stringify({adm_pass:a,ap_ssid:s,ap_pass:p})})).json();
+  const r=await (await fetch('/api/setup',{method:'POST',headers:XH,body:JSON.stringify({adm_pass:a,ap_ssid:s,ap_pass:p})})).json();
   msg('su_msg',r.message,r.ok?'ok':'bad');
   if(r.ok){paused=true;msg('su_msg',r.message+'\n\nThen open this page again and log in as admin with your NEW admin password (the browser asks for it: that is expected).','ok')}
 }
@@ -308,7 +318,8 @@ async function loadSettings(){
         else h+='<input id="'+id+'" '+(s.type=='secret'?'type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore ':'')+(s.type=='int'?'inputmode="numeric" ':'')+'value="'+esc(v)+'" placeholder="'+esc(s.def)+'">';}
       if(s.help)h+='<div class="help">'+esc(s.help)+'</div>';
     });
-    if(g=='Forwarding')h+='<h3>Check a channel (save first)</h3><button class="sec" onclick="ftest(\'tg\')">Test Telegram</button><button class="sec" onclick="ftest(\'wh\')">Test webhook</button><button class="sec" onclick="ftest(\'mq\')">Test MQTT</button><button class="sec" onclick="chats()">Find my Telegram chat id</button><div class="msg" id="fw_test"></div>';
+    const FT={Telegram:'tg',Email:'em',Webhook:'wh',ntfy:'nt'};
+    if(FT[g])h+='<button class="sec" onclick="ftest(\''+FT[g]+'\')">Send a test (save first)</button>'+(g=='Telegram'?'<button class="sec" onclick="chats()">Find my chat id</button>':'')+'<div class="msg" id="ft_'+FT[g]+'"></div>';
     h+='</div>';
   });
   $('settings_form').innerHTML=h;
@@ -336,7 +347,7 @@ async function showLog(){const o=$('logout');o.classList.remove('hidden');o.text
 async function restore(){const f=$('bkfile').files[0];if(!f)return msg('bk_msg','Choose a backup file.','bad');
   const r=await jpost('/api/settings',await f.text());msg('bk_msg',r.message+(r.reboot?' Restart to apply everything.':''),r.ok?'ok':'bad')}
 async function resetAll(){if(!confirm('Reset ALL settings to defaults, including passwords? The SMS store is kept.'))return;const r=await jpost('/api/settings/reset');msg('bk_msg',r.message)}
-async function reboot(){if(!confirm('Restart the board?'))return;await fetch('/api/reboot',{method:'POST'});document.body.insertAdjacentHTML('afterbegin','<div class="msg" style="margin:12px">Restarting… reload in 30 seconds.</div>')}
+async function reboot(){if(!confirm('Restart the board?'))return;await fetch('/api/reboot',{method:'POST',headers:XH});document.body.insertAdjacentHTML('afterbegin','<div class="msg" style="margin:12px">Restarting… reload in 30 seconds.</div>')}
 
 tick().then(route);setInterval(()=>{if(page=='status'||page=='updates')tick()},3000);
 </script>

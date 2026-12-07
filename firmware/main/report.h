@@ -11,4 +11,6 @@ char *report_build(void);
 void report_memory(char *line, size_t cap);
 // Masks phone numbers, IMEI-like digit runs, MAC addresses and Wi-Fi names in place.
 void report_redact(char *b);
+// Why the board last restarted, in words ("power on", "crash (panic)", ...).
+const char *report_reset_reason(void);
 char *report_build_brief(const char *newlog, bool lost);
