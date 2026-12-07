@@ -484,15 +484,21 @@ static void recover_locked(void) {
 // The APN the modem uses when it attaches to LTE. LTE attach carries a data
 // connection request, and a network refuses the whole registration (reported
 // as "denied") when that APN is wrong for the SIM. The modem keeps context 1
-// in its own memory across restarts, so a value left by earlier firmware (for
-// example China Mobile's "cmnet") breaks every other SIM. Empty setting = a
+// in its own memory across restarts, so a value left by earlier firmware or
+// another tool (for example China Mobile's "cmnet") can break other SIMs.
+// APN setting given: the modem must use it. Setting empty: keep what the
+// modem has while it works; if the network denies registration, switch to a
 // blank APN, which lets the network pick the SIM's default.
-
 static void ensure_apn_locked(void) {
-  apn_tries++;
   char want[64], have[64] = "";
   cfg_get("apn", want, sizeof(want));
   if (strchr(want, '"')) want[0] = 0;
+  bool reg = reg_ok(st.reg_cs) || reg_ok(st.reg_eps);
+  bool denied = st.reg_cs == 3 || st.reg_eps == 3;
+  if (!want[0] && !reg && !denied) {
+    if (++apn_tries >= 20) apn_done = true;  // still searching after 5 minutes: leave it to the recovery steps
+    return;
+  }
   char *r = q("AT+CGDCONT?", 3000);
   const char *p = strstr(r, "+CGDCONT: 1,");
   if (p) {
@@ -504,21 +510,13 @@ static void ensure_apn_locked(void) {
     quoted(line, 1, have, sizeof(have));
   }
   free(r);
-  if (!p && !want[0]) {
-    // No context yet (the modem loads it after the SIM); look again, up to a minute.
-    if (apn_tries >= 4) {
-      apn_done = true;
-      devlog("modem: no APN stored in the modem; the network picks the default");
-    }
-    return;
-  }
   apn_done = true;
-  if (p && !strcmp(have, want)) {
-    devlog("modem: APN \"%s\" (%s)", have, want[0] ? "from settings" : "blank: network default");
+  if (!strcmp(have, want) || (!want[0] && reg)) {
+    devlog("modem: APN \"%s\" (%s)", have, want[0] ? "from settings" : reg ? "stored in the modem, works" : "blank");
     return;
   }
-  devlog("modem: APN stored in the modem is \"%s\"; setting \"%s\" (%s) and restarting the radio", have, want,
-         want[0] ? "from settings" : "blank: network default");
+  devlog("modem: APN stored in the modem is \"%s\"; %s, so setting \"%s\" and restarting the radio", have,
+         want[0] ? "the APN setting differs" : "the network denies registration", want);
   free(q("AT+CFUN=0", 15000));
   char c[96];
   snprintf(c, sizeof(c), "AT+CGDCONT=1,\"IP\",\"%s\"", want);
@@ -527,7 +525,7 @@ static void ensure_apn_locked(void) {
   if (!ok) devlog("modem: the modem refused the APN change");
   free(q("AT+CGDCONT?", 3000));
   free(q("AT+CFUN=1", 15000));
-  event_post("Corrected the modem's stored APN (\"%s\" -> \"%s\")", have, want[0] ? want : "network default");
+  event_post("Changed the modem's stored APN (\"%s\" -> \"%s\")", have, want[0] ? want : "blank, network default");
   logupload_soon();
 }
 
