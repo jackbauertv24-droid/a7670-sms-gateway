@@ -21,8 +21,13 @@ void smsstore_init(void);
 // Returns the new id, or 0 if it could not be written.
 uint32_t smsstore_add(const char *from, const char *sent, const char *text, int parts);
 uint32_t smsstore_last_id(void);
-// Reads message `id`; returns true if found. Free rec->text afterwards.
-bool smsstore_get(uint32_t id, sms_rec_t *rec);
+typedef enum {
+  SMS_GET_OK,       // found; free rec->text afterwards
+  SMS_GET_MISSING,  // every file was read and the message is not there (deleted)
+  SMS_GET_ERROR,    // could not read (out of memory, flash error): try again later
+} sms_get_t;
+// Reads message `id`.
+sms_get_t smsstore_get(uint32_t id, sms_rec_t *rec);
 // Newest first, at most `limit`.
 cJSON *smsstore_list_json(int limit);
 int smsstore_count(void);

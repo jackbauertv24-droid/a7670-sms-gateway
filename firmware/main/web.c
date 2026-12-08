@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "build_info.h"
+#include "lwip/sockets.h"
 #include "cJSON.h"
 #include "devlog.h"
 #include "esp_http_server.h"
@@ -40,7 +41,56 @@ static bool csrf_ok(httpd_req_t *req) {
   return httpd_req_get_hdr_value_str(req, "X-Requested-With", v, sizeof(v)) == ESP_OK && !strcmp(v, "sms-gateway");
 }
 
+// The board's own address for this connection (the one the browser connected to).
+static uint32_t local_ip(httpd_req_t *req) {
+  struct sockaddr_storage a;
+  socklen_t len = sizeof(a);
+  if (getsockname(httpd_req_to_sockfd(req), (struct sockaddr *)&a, &len) != 0) return 0;
+  if (a.ss_family == AF_INET) return ((struct sockaddr_in *)&a)->sin_addr.s_addr;
+#if LWIP_IPV6
+  if (a.ss_family == AF_INET6) {  // IPv4 clients on a dual-stack socket: ::ffff:a.b.c.d
+    const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&a;
+    uint32_t v4;
+    memcpy(&v4, &s6->sin6_addr.s6_addr[12], 4);
+    return v4;
+  }
+#endif
+  return 0;
+}
+
+// With "adm_up" off, the admin page answers only on the board's own Wi-Fi.
+static bool reachable_here(httpd_req_t *req) {
+  if (cfg_bool("adm_up")) return true;
+  char ap[16];
+  netmgr_ap_ip(ap, sizeof(ap));
+  uint32_t mine = local_ip(req);
+  return mine && mine == inet_addr(ap);
+}
+
+// Compares without stopping at the first difference, so the time taken does not
+// tell how much of a guess was right.
+static bool same_secret(const char *a, const char *b) {
+  size_t la = strlen(a), lb = strlen(b);
+  unsigned char d = la != lb;
+  for (size_t i = 0; i < la; i++) d |= (unsigned char)a[i] ^ (unsigned char)b[i < lb ? i : 0];
+  return d == 0;
+}
+
 static esp_err_t auth(httpd_req_t *req) {
+  if (!reachable_here(req)) {
+    char ap[16];
+    netmgr_ap_ip(ap, sizeof(ap));
+    // Not 403: the page treats 403 as "setup required".
+    httpd_resp_set_status(req, "421 Misdirected Request");
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    char m[200];
+    snprintf(m, sizeof(m),
+             "The admin page is switched off on this network. Join the board's own Wi-Fi and open http://%s/ "
+             "(Settings > Admin).",
+             ap);
+    httpd_resp_sendstr(req, m);
+    return ESP_FAIL;
+  }
   char hdr[200];
   if (httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof(hdr)) == ESP_OK && !strncmp(hdr, "Basic ", 6)) {
     unsigned char dec[160];
@@ -50,7 +100,7 @@ static esp_err_t auth(httpd_req_t *req) {
       char want[100], pass[70];
       cfg_get("adm_pass", pass, sizeof(pass));
       snprintf(want, sizeof(want), "admin:%s", pass);
-      if (!strcmp((char *)dec, want)) {
+      if (same_secret((char *)dec, want)) {
         if (csrf_ok(req)) return ESP_OK;
         httpd_resp_set_status(req, "400 Bad Request");
         httpd_resp_set_type(req, "application/json");

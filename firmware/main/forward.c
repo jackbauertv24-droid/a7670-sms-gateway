@@ -485,8 +485,22 @@ static bool step(chan_t *c, work_t *w) {
   uint32_t last = smsstore_last_id();
   if (c->sms_cur < last) {
     sms = true;
-    if (!smsstore_get(c->sms_cur + 1, &w->rec)) {  // deleted from the board before it was forwarded
+    sms_get_t got = smsstore_get(c->sms_cur + 1, &w->rec);
+    if (got == SMS_GET_MISSING) {  // deleted from the board before it was forwarded
       advance(c);
+      return true;
+    }
+    if (got == SMS_GET_ERROR) {  // not deleted, only unreadable right now (memory, flash): retry soon
+      if (++c->item_tries < MAX_ITEM_TRIES) {
+        devlog("forward: could not read SMS #%lu for %s (try %d); retrying in 10 s", (unsigned long)(c->sms_cur + 1),
+               c->name, c->item_tries);
+        c->next_us = now + 10LL * 1000000;
+        return false;
+      }
+      uint32_t id = c->sms_cur + 1;
+      advance(c);  // a damaged record must not hold back the messages after it
+      event_alert("Gave up forwarding SMS #%lu to %s: it could not be read from the board's flash", (unsigned long)id,
+                  c->name);
       return true;
     }
     w->has_rec = true;

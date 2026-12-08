@@ -29,6 +29,7 @@ typedef struct {
 static const def_t DEFS[] = {
     // Admin page and the board's own Wi-Fi (for the admin page only; it shares no internet)
     {"adm_pass", "Admin", "Admin password", "User name is always admin. 8+ characters.", T_SECRET, "smsgateway", 8, 64, NULL, false},
+    {"adm_up", "Admin", "Allow the admin page from the upstream Wi-Fi", "Off: this page opens only on the board's own Wi-Fi, so the password and messages never cross your home or office network. The page itself is plain HTTP.", T_BOOL, "1", 0, 0, NULL, false},
     {"ap_ssid", "Admin", "Board Wi-Fi name", "The board's own Wi-Fi, used to reach this page.", T_STR, "", 1, 32, NULL, true},
     {"ap_pass", "Admin", "Board Wi-Fi password", "WPA2, 8 to 63 characters.", T_SECRET, "smsgateway", 8, 63, NULL, true},
     {"ap_hidden", "Admin", "Hide the board's Wi-Fi name", NULL, T_BOOL, "0", 0, 0, NULL, true},

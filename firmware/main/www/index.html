@@ -164,7 +164,10 @@ details summary{cursor:pointer;color:var(--acc);margin-top:8px}
 </main>
 <script>
 const $=id=>document.getElementById(id);
-const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// A value for an inline handler (onclick="..."): a JS string literal, then HTML-escaped for the attribute.
+// HTML escaping alone is not enough there: the browser turns &#39; back into ' before running the code.
+const jsArg=s=>esc(JSON.stringify(String(s==null?'':s)));
 const row=(k,v,c)=>'<tr><td>'+k+'</td><td class="'+(c||'')+'">'+v+'</td></tr>';
 const ago=t=>{if(!t||t<1600000000)return '–';const s=Math.round(Date.now()/1000-t);return s<60?s+' s ago':s<3600?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago'};
 const dur=s=>s<60?s+' s':s<3600?Math.floor(s/60)+' min':Math.floor(s/3600)+' h '+Math.floor(s%3600/60)+' min';
@@ -245,7 +248,7 @@ async function doSetup(){
   if(r.ok){paused=true;msg('su_msg',r.message+'\n\nThen open this page again and log in as admin with your NEW admin password (the browser asks for it: that is expected).','ok')}
 }
 let inbox=[],outbox=[],seen=0,thread=null,selecting=false,selected=new Set();
-const norm=n=>{const d=String(n||"").replace(/[^0-9+]/g,"");if(!st)return d;const cc="852";return d.startsWith("+"+cc)?d.slice(cc.length+1):(d.startsWith("00"+cc)?d.slice(cc.length+2):d)};
+const norm=n=>{if(/\p{L}/u.test(String(n||"")))return String(n).trim();const d=String(n||"").replace(/[^0-9+]/g,"");if(!st)return d;const cc="852";return d.startsWith("+"+cc)?d.slice(cc.length+1):(d.startsWith("00"+cc)?d.slice(cc.length+2):d)};
 const when=m=>m.rx>1600000000?new Date(m.rx*1000).toLocaleString():(m.sent||"");
 async function loadSms(){
   try{[inbox,outbox]=await Promise.all([(await api("/api/sms?box=in&limit=1000")).json(),(await api("/api/sms?box=out&limit=1000")).json()]);
@@ -266,9 +269,9 @@ function bubble(m){
    +'<div style="white-space:pre-wrap;margin:3px 0">'+esc(m.text)+'</div>'+(m.error?'<div class="help bad">'+esc(m.error)+'</div>':"")
    +'<div class="row" style="'+(m.box=="out"?"justify-content:flex-end":"")+'">'
    +(code?'<button class="sec" onclick="copyText(\x27'+code+'\x27)">Copy '+code+'</button>':"")
-   +'<button class="sec" onclick="copyText('+esc(JSON.stringify(m.text))+')">Copy</button>'
+   +'<button class="sec" onclick="copyText('+jsArg(m.text)+')">Copy</button>'
    +'<button class="sec" onclick="fwdSms(\x27'+m.key+'\x27)">Forward</button>'
-   +(m.box=="in"?'<button class="sec" onclick="compose(\x27'+esc(m.peer)+'\x27)">Reply</button>':"")
+   +(m.box=="in"?'<button class="sec" onclick="compose('+jsArg(m.peer)+')">Reply</button>':"")
    +'<button class="danger" onclick="delOne(\x27'+m.key+'\x27)">Delete</button></div></div>'}
 function renderSms(){
   const q=$("sms_q").value.trim(),f=$("sms_f").value,list=all().filter(m=>match(m,q,f)).sort((a,b)=>(b.rx||0)-(a.rx||0)||b.id-a.id);
@@ -280,7 +283,7 @@ function renderSms(){
   const conv={};list.forEach(m=>{const k=norm(m.peer);(conv[k]=conv[k]||[]).push(m)});
   const keys=Object.keys(conv);
   el.innerHTML=keys.length?keys.map(k=>{const ms=conv[k],last=ms[0],unread=ms.filter(m=>m.box=="in"&&m.id>seen).length;
-    return '<div class="sms" style="cursor:pointer" onclick="thread=\x27'+esc(k)+'\x27;renderSms()"><b>'+esc(last.peer)+'</b>'+(unread?'<span class="tag">'+unread+' new</span>':"")
+    return '<div class="sms" style="cursor:pointer" onclick="thread='+jsArg(k)+';renderSms()"><b>'+esc(last.peer)+'</b>'+(unread?'<span class="tag">'+unread+' new</span>':"")
       +'<span class="tag">'+ms.length+'</span><br><span class="mut">'+esc(when(last))+'</span><div class="help" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+(last.box=="out"?"You: ":"")+esc(last.text)+'</div></div>'}).join(""):"No messages yet."}
 function compose(to,text){$("composer").classList.remove("hidden");$("c_to").value=to||"";$("c_text").value=text||"";countSms();msg("c_msg","");$("composer").scrollIntoView();(to?$("c_text"):$("c_to")).focus()}
 function fwdSms(key){const m=all().find(x=>x.key==key);if(m)compose("",m.text)}

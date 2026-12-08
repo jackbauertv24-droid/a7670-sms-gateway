@@ -1,5 +1,6 @@
 #include "smsstore.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 
 #include "devlog.h"
 #include "events.h"
+#include "filerepl.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -23,6 +25,8 @@
 #define FILE_OLD "/data/sms.old.jsonl"
 #define FILE_OLD2 "/data/sms.old2.jsonl"
 #define ROTATE_BYTES (512 * 1024)
+#define SENT_FILE "/data/sms_sent.jsonl"
+#define SENT_OLD "/data/sms_sent.old.jsonl"
 
 // Inbox files, oldest first: up to three generations of 512 KB (thousands of
 // messages). Only when all are full is the oldest generation removed.
@@ -31,13 +35,21 @@ static const char *const INBOX[] = {FILE_OLD2, FILE_OLD, FILE_CUR};
 
 static int count_lines(const char *path) {
   int n = 0;
-  FILE *f = fopen(path, "r");
+  FILE *f = fr_open(path, "r");
   if (!f) return 0;
   char line[256];
   while (fgets(line, sizeof(line), f))
     if (strchr(line, '\n')) n++;
   fclose(f);
   return n;
+}
+
+// Finishes any rewrite a power cut interrupted (see filerepl.h), before any file
+// is appended to or rotated.
+static void recover_all(void) {
+  static const char *const all[] = {FILE_OLD2, FILE_OLD, FILE_CUR, SENT_OLD, SENT_FILE};
+  for (int i = 0; i < 5; i++)
+    if (fr_recover(all[i])) devlog("sms store: finished an interrupted delete in %s", all[i]);
 }
 
 static SemaphoreHandle_t mtx;
@@ -60,6 +72,7 @@ void smsstore_init(void) {
     nvs_get_u32(h, "last_id", &last_id);
     nvs_close(h);
   }
+  recover_all();
   for (int i = 0; i < N_INBOX; i++) count += count_lines(INBOX[i]);
   devlog("sms store: last id %lu, %d on the board", (unsigned long)last_id, count);
 }
@@ -80,6 +93,7 @@ uint32_t smsstore_add(const char *from, const char *sent, const char *text, int 
   struct stat sb;
   int dropped = 0;
   if (stat(FILE_CUR, &sb) == 0 && sb.st_size > ROTATE_BYTES) {
+    recover_all();
     dropped = count_lines(FILE_OLD2);
     unlink(FILE_OLD2);
     rename(FILE_OLD, FILE_OLD2);
@@ -99,7 +113,7 @@ uint32_t smsstore_add(const char *from, const char *sent, const char *text, int 
   char *line = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
   bool ok = false;
-  FILE *f = fopen(FILE_CUR, "a");
+  FILE *f = fr_open(FILE_CUR, "a");
   if (f && line) {
     ok = fputs(line, f) >= 0 && fputc('\n', f) != EOF;
     ok = ok && fflush(f) == 0 && fsync(fileno(f)) == 0;
@@ -148,6 +162,10 @@ static bool parse_line(const char *line, sms_rec_t *rec) {
   if ((s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "sent")))) snprintf(rec->sent, sizeof(rec->sent), "%s", s);
   s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "text"));
   rec->text = strdup(s ? s : "");
+  if (!rec->text) {
+    cJSON_Delete(o);
+    return false;
+  }
   rec->parts = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(o, "parts"));
   rec->otp = cJSON_IsTrue(cJSON_GetObjectItem(o, "otp"));
   cJSON_Delete(o);
@@ -156,18 +174,28 @@ static bool parse_line(const char *line, sms_rec_t *rec) {
 
 // Reads every line of the inbox files and calls cb; stops if cb returns false.
 // Files go oldest first, or newest first (lines within a file stay in order).
-static void scan_dir(bool (*cb)(const char *line, void *ctx), void *ctx, bool newest_first) {
+// Returns false if a file could not be read in full (out of memory, flash error);
+// a file that does not exist is fine.
+static bool scan_dir(bool (*cb)(const char *line, void *ctx), void *ctx, bool newest_first) {
   size_t cap = 24 * 1024;
   char *line = malloc(cap);
-  for (int k = 0; k < N_INBOX && line; k++) {
-    FILE *f = fopen(INBOX[newest_first ? N_INBOX - 1 - k : k], "r");
-    if (!f) continue;
+  if (!line) return false;
+  bool ok = true;
+  for (int k = 0; k < N_INBOX; k++) {
+    errno = 0;
+    FILE *f = fr_open(INBOX[newest_first ? N_INBOX - 1 - k : k], "r");
+    if (!f) {
+      if (errno != ENOENT) ok = false;
+      continue;
+    }
     bool go = true;
     while (go && fgets(line, cap, f)) go = cb(line, ctx);
+    if (go && ferror(f)) ok = false;
     fclose(f);
     if (!go) break;
   }
   free(line);
+  return ok;
 }
 
 static void scan(bool (*cb)(const char *line, void *ctx), void *ctx) { scan_dir(cb, ctx, false); }
@@ -175,7 +203,7 @@ static void scan(bool (*cb)(const char *line, void *ctx), void *ctx) { scan_dir(
 typedef struct {
   uint32_t id;
   sms_rec_t *rec;
-  bool found;
+  bool found, unreadable;
 } find_ctx_t;
 
 static bool find_cb(const char *line, void *vctx) {
@@ -183,15 +211,17 @@ static bool find_cb(const char *line, void *vctx) {
   const char *p = strstr(line, "\"id\":");
   if (!p || (uint32_t)strtoul(p + 5, NULL, 10) != c->id) return true;
   c->found = parse_line(line, c->rec);
+  if (!c->found) c->unreadable = true;  // a cut-off line, or out of memory while parsing
   return !c->found;
 }
 
-bool smsstore_get(uint32_t id, sms_rec_t *rec) {
-  find_ctx_t c = {id, rec, false};
+sms_get_t smsstore_get(uint32_t id, sms_rec_t *rec) {
+  find_ctx_t c = {id, rec, false, false};
   xSemaphoreTake(mtx, portMAX_DELAY);
-  scan_dir(find_cb, &c, true);  // recent messages are asked for most
+  bool ok = scan_dir(find_cb, &c, true);  // recent messages are asked for most
   xSemaphoreGive(mtx);
-  return c.found;
+  if (c.found) return SMS_GET_OK;
+  return ok && !c.unreadable ? SMS_GET_MISSING : SMS_GET_ERROR;
 }
 
 typedef struct {
@@ -248,8 +278,6 @@ bool sms_wait_code(int64_t since_us, int timeout_s, char *code, size_t cap) {
 
 // ---------- SMS manager ----------
 
-#define SENT_FILE "/data/sms_sent.jsonl"
-#define SENT_OLD "/data/sms_sent.old.jsonl"
 static uint32_t sent_last, seen_id;
 static bool sent_loaded;
 
@@ -280,6 +308,7 @@ uint32_t smsstore_add_sent(const char *to, const char *text, int parts, bool ok,
   }
   struct stat sb;
   if (stat(SENT_FILE, &sb) == 0 && sb.st_size > ROTATE_BYTES) {
+    recover_all();
     unlink(SENT_OLD);
     rename(SENT_FILE, SENT_OLD);
   }
@@ -294,9 +323,9 @@ uint32_t smsstore_add_sent(const char *to, const char *text, int parts, bool ok,
   if (error && error[0]) cJSON_AddStringToObject(o, "error", error);
   char *line = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
-  FILE *f = fopen(SENT_FILE, "a");
+  FILE *f = fr_open(SENT_FILE, "a");
   bool w = f && line && fputs(line, f) >= 0 && fputc('\n', f) != EOF;
-  if (f) fclose(f);
+  if (f) w = (fclose(f) == 0) && w;
   free(line);
   if (w) {
     sent_last = id;
@@ -311,7 +340,7 @@ cJSON *smsstore_list_sent_json(int limit) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   static const char *const files[] = {SENT_OLD, SENT_FILE};
   for (int i = 0; i < 2; i++) {
-    FILE *f = fopen(files[i], "r");
+    FILE *f = fr_open(files[i], "r");
     if (!f) continue;
     char *line = malloc(16 * 1024);
     while (line && fgets(line, 16 * 1024, f)) {
@@ -327,43 +356,26 @@ cJSON *smsstore_list_sent_json(int limit) {
   return arr;
 }
 
-// Rewrites `path` without the listed ids. Returns removed count.
+typedef struct {
+  const uint32_t *ids;
+  int n;
+} drop_ctx_t;
+
+static bool drop_listed(const char *line, void *vctx) {
+  const drop_ctx_t *c = vctx;
+  const char *p = strstr(line, "\"id\":");
+  uint32_t id = p ? (uint32_t)strtoul(p + 5, NULL, 10) : 0;
+  for (int i = 0; i < c->n; i++)
+    if (c->ids[i] == id) return true;
+  return false;
+}
+
+// Rewrites `path` without the listed ids, crash-safely. Returns the removed count.
 static int rewrite_without(const char *path, const uint32_t *ids, int n) {
-  FILE *in = fopen(path, "r");
-  if (!in) return 0;
-  char tmp[48];
-  snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-  FILE *out = fopen(tmp, "w");
-  if (!out) {
-    fclose(in);
-    return 0;
-  }
-  int removed = 0, kept_lines = 0;
-  char *line = malloc(24 * 1024);
-  while (line && fgets(line, 24 * 1024, in)) {
-    const char *p = strstr(line, "\"id\":");
-    uint32_t id = p ? (uint32_t)strtoul(p + 5, NULL, 10) : 0;
-    bool drop = false;
-    for (int i = 0; i < n && !drop; i++) drop = ids[i] == id;
-    if (drop) removed++;
-    else {
-      fputs(line, out);
-      kept_lines++;
-    }
-  }
-  free(line);
-  fclose(in);
-  bool ok = fflush(out) == 0 && fsync(fileno(out)) == 0;
-  fclose(out);
-  if (ok && removed) {
-    unlink(path);
-    rename(tmp, path);
-  } else {
-    unlink(tmp);
-    if (!ok) removed = 0;
-  }
-  (void)kept_lines;
-  return removed;
+  drop_ctx_t c = {ids, n};
+  int r = fr_filter(path, drop_listed, &c, 24 * 1024);
+  if (r < 0) devlog("sms store: could not rewrite %s (flash full or failing?); nothing deleted there", path);
+  return r < 0 ? 0 : r;
 }
 
 int smsstore_delete(const char *box, const uint32_t *ids, int n) {

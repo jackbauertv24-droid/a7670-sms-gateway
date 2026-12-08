@@ -95,6 +95,14 @@ alerts have `"type":"event"` and `text`.
 
 The admin page only accepts changes sent by the page itself (a custom header that other web sites cannot add),
 so a malicious site cannot use a logged-in browser to change settings or send SMS.
+Sender names and message text are shown only as text: a crafted sender name cannot run code in the page
+(`tests/test_admin_page.mjs` renders the page with hostile names and runs every button's handler).
+The page is plain HTTP. On a network you do not trust, switch off **Settings › Admin › Allow the admin page
+from the upstream Wi-Fi**: the page then opens only on the board's own WPA2 Wi-Fi.
+
+SMS storage is crash-safe: deleting a message writes a checked copy first, and a power cut at any step leaves
+either the old or the new file, finished at the next start (`tests/test_filerepl.c` cuts the power at every
+step). SMS left on the SIM (removal off, or a failed removal) are saved and forwarded once, not on every check.
 
 ## Mobile network APN
 

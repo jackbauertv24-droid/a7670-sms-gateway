@@ -33,6 +33,9 @@ jobs:
           gcc $FLAGS tests/test_fwdfmt.c firmware/core/fwdfmt.c -o t_fwdfmt && ./t_fwdfmt
           gcc $FLAGS -I tests tests/test_bark.c firmware/core/barkfmt.c firmware/core/fwdfmt.c -o t_bark && ./t_bark
           gcc $FLAGS tests/test_uplink.c firmware/core/uplink.c -o t_uplink && ./t_uplink
+          gcc $FLAGS tests/test_simseen.c firmware/core/simseen.c -o t_simseen && ./t_simseen
+          gcc $FLAGS -D_DEFAULT_SOURCE -DFR_TEST_SHIM -I tests tests/test_filerepl.c firmware/core/filerepl.c -o t_filerepl && ./t_filerepl
+          node tests/test_admin_page.mjs
           gcc $FLAGS tests/test_submit.c firmware/core/sms_pdu.c -o t_submit
           npm install --no-save --silent node-pdu@2.1.2
           ./t_submit | node tests/verify_submit.mjs

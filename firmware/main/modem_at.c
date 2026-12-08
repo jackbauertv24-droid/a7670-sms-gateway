@@ -20,6 +20,7 @@
 #include "logupload.h"
 #include "nvs.h"
 #include "settings.h"
+#include "simseen.h"
 #include "sms_pdu.h"
 #include "smsstore.h"
 
@@ -31,7 +32,7 @@ typedef struct {
   char model[32], revision[48], imei[24], iccid[28], imsi[20], own_number[24];
   char sim[32], oper[40], cpsi[120], cpms[80];
   int csq, reg_cs, reg_eps;
-  unsigned urc_count, cmti_count, stored_count, sim_deleted;
+  unsigned urc_count, cmti_count, stored_count, sim_deleted, sim_dups;
   int64_t last_refresh_us;
 } mstate_t;
 
@@ -750,7 +751,40 @@ typedef struct {
   sms_t *m;
 } listed_t;
 
-#define MAX_LIST 40
+// SIM messages already saved on the board (see simseen.h), in PSRAM, kept in NVS.
+static simseen_t *seen;
+static bool seen_dirty;
+
+static void seen_load(void) {
+  if (seen) return;
+  seen = heap_caps_calloc(1, sizeof(simseen_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!seen) return;
+  nvs_handle_t h;
+  size_t len = sizeof(*seen);
+  if (nvs_open("sms", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_get_blob(h, "simseen", seen, &len) != ESP_OK) len = 0;
+    nvs_close(h);
+  } else {
+    len = 0;
+  }
+  simseen_check(seen, (unsigned)len);
+}
+
+static void seen_save(void) {
+  if (!seen || !seen_dirty) return;
+  nvs_handle_t h;
+  if (nvs_open("sms", NVS_READWRITE, &h) != ESP_OK) return;
+  if (nvs_set_blob(h, "simseen", seen, sizeof(*seen)) == ESP_OK && nvs_commit(h) == ESP_OK) seen_dirty = false;
+  nvs_close(h);
+}
+
+static bool already_saved(uint32_t fp) { return seen && simseen_has(seen, fp); }
+
+static void remember(uint32_t fp) {
+  if (!seen) return;
+  simseen_add(seen, fp);
+  seen_dirty = true;
+}
 
 static void delete_index(int index) {
   if (!cfg_bool("sms_del")) return;
@@ -764,8 +798,12 @@ static void delete_index(int index) {
 // Lists the SIM, stores complete messages durably, then removes them from the SIM.
 static void poll_sms_locked(void) {
   cmd_quiet("AT+CMGF=0", 2000);
+  seen_load();
   char *r = cmd_locked("AT+CMGL=4", 20000, NULL);
-  listed_t *L = calloc(MAX_LIST, sizeof(listed_t));
+  // As many entries as the SIM listed (SIMs hold 10 to 255), so none is left behind.
+  int max_list = 0;
+  for (const char *q = r; q && (q = strstr(q, "+CMGL:")); q += 6) max_list++;
+  listed_t *L = calloc(max_list ? max_list : 1, sizeof(listed_t));
   if (!L) {
     devlog("sms: out of memory for the SMS list");
     free(r);
@@ -773,7 +811,7 @@ static void poll_sms_locked(void) {
   }
   int n = 0;
   const char *p = r;
-  while (p && *p && n < MAX_LIST) {
+  while (p && *p && n < max_list) {
     const char *e = strchr(p, '\n');
     if (!strncmp(p, "+CMGL:", 6) && e) {
       int idx = atoi(p + 6);
@@ -796,8 +834,15 @@ static void poll_sms_locked(void) {
       } else {
         devlog("sms: index %d not decodable (%s), %u hex chars; stored raw", idx, sms_pdu_error(rc),
                (unsigned)pl);
-        // Keep it anyway so nothing is lost silently.
-        if (smsstore_add("?", "", hex, 1)) delete_index(idx);
+        // Keep it anyway so nothing is lost silently (once).
+        uint32_t fp = simseen_fp("?", "", hex, -2, 0);
+        if (already_saved(fp)) {
+          st.sim_dups++;
+          delete_index(idx);
+        } else if (smsstore_add("?", "", hex, 1)) {
+          remember(fp);
+          delete_index(idx);
+        }
         free(m);
       }
       free(hex);
@@ -813,9 +858,16 @@ static void poll_sms_locked(void) {
     sms_t *m = L[i].m;
     if (!m) continue;
     if (m->concat_ref < 0 || m->concat_total <= 1) {
+      uint32_t fp = simseen_fp(m->sender, m->timestamp, m->text, -1, 0);
+      if (already_saved(fp)) {  // still on the SIM from an earlier check
+        st.sim_dups++;
+        delete_index(L[i].index);
+        continue;
+      }
       uint32_t id = smsstore_add(m->sender, m->timestamp, m->text, 1);
       if (id) {
         st.stored_count++;
+        remember(fp);
         delete_index(L[i].index);
       }
       continue;
@@ -836,9 +888,25 @@ static void poll_sms_locked(void) {
       }
     }
     int total = m->concat_total > 16 ? 16 : m->concat_total;
-    bool complete = have >= total;
+    // Parts saved on an earlier check and still on the SIM are left out; the rest
+    // (a part that came later) are saved as usual.
+    uint32_t pfp[16] = {0};
+    int had = have;
+    for (int s = 0; s < 16; s++)
+      if (part[s]) {
+        pfp[s] = simseen_fp(part[s]->sender, part[s]->timestamp, part[s]->text, part[s]->concat_ref, s + 1);
+        if (already_saved(pfp[s])) {
+          st.sim_dups++;
+          delete_index(idx[s]);
+          part[s] = NULL;
+          have--;
+        }
+      }
+    bool dup = have == 0;
+    if (dup) forget_ref(m->concat_ref);
+    bool complete = have >= total && have == had;
     bool stale = esp_timer_get_time() - first_seen(m->concat_ref) > 10LL * 60 * 1000000;
-    if (complete || stale) {
+    if (!dup && (complete || stale)) {
       size_t cap = 16 * SMS_TEXT_MAX + 32;
       char *text = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
       if (!text) break;
@@ -851,6 +919,8 @@ static void poll_sms_locked(void) {
       free(text);
       if (id) {
         st.stored_count++;
+        for (int s = 0; s < 16; s++)
+          if (part[s]) remember(pfp[s]);
         for (int s = 0; s < total; s++)
           if (part[s]) delete_index(idx[s]);
         forget_ref(m->concat_ref);
@@ -866,6 +936,7 @@ static void poll_sms_locked(void) {
   }
   for (int i = 0; i < n; i++) free(L[i].m);
   free(L);
+  seen_save();
 }
 
 // ---------- task ----------
@@ -1133,10 +1204,10 @@ void modem_summary(char *out, size_t cap) {
   snprintf(out, cap,
            "modem alive: %s (first answer after %lld ms)\nmodel: %s / %s\nsim: %s, operator: %s, csq: %d\n"
            "lte reg: %d (%s), cs reg: %d (%s)\ncpsi: %s\ncpms: %s\nimei/iccid/imsi/own: %s / %s / %s / %s\n"
-           "urc: %u, +CMTI: %u, stored: %u, removed from SIM: %u, modem restarts: %u\n",
+           "urc: %u, +CMTI: %u, stored: %u, removed from SIM: %u, already saved (skipped): %u, modem restarts: %u\n",
            st.alive ? "yes" : "no", st.boot_wait_ms, st.model, st.revision, st.sim, st.oper, st.csq, st.reg_eps,
            reg_name(st.reg_eps), st.reg_cs, reg_name(st.reg_cs), st.cpsi, st.cpms, st.imei, st.iccid, st.imsi,
-           st.own_number, st.urc_count, st.cmti_count, st.stored_count, st.sim_deleted, modem_boots);
+           st.own_number, st.urc_count, st.cmti_count, st.stored_count, st.sim_deleted, st.sim_dups, modem_boots);
   xSemaphoreGive(lock);
 }
 
