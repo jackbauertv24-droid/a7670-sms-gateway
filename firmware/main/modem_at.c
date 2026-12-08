@@ -161,7 +161,7 @@ static void note_modem_boot(void) {
   devlog("modem: restarted by itself (%u times since start)", modem_boots);
   if (boot_t[0] && now - boot_t[0] < 180LL * 1000000 && (!power_warned_us || now - power_warned_us > 600LL * 1000000)) {
     power_warned_us = now;
-    event_post("The modem keeps restarting (4 times in %lld s): its power supply is too weak. Charge or replace the "
+    event_alert("The modem keeps restarting (4 times in %lld s): its power supply is too weak. Charge or replace the "
                "battery, or use a 5 V 2 A USB supply.", (now - boot_t[0]) / 1000000);
     logupload_soon();
   }
@@ -386,7 +386,7 @@ static void radio_restart_locked(void) {
 static void sim_alerts(void) {
   bool ready = !strcmp(st.sim, "READY");
   if (ready) {
-    if (sim_bad_posted) event_post("SIM ready again");
+    if (sim_bad_posted) event_alert("SIM ready again");
     sim_bad_posted = false;
     sim_bad_reads = 0;
     sim_was_ready = true;
@@ -395,7 +395,7 @@ static void sim_alerts(void) {
   // Two bad readings in a row (30 s), so a modem restart does not count.
   if (sim_was_ready && !sim_bad_posted && ++sim_bad_reads >= 2) {
     sim_bad_posted = true;
-    event_post("SIM problem: %.40s. SMS cannot arrive until it is fixed", st.sim[0] ? st.sim : "no answer");
+    event_alert("SIM problem: %.40s. SMS cannot arrive until it is fixed", st.sim[0] ? st.sim : "no answer");
   }
 }
 
@@ -411,7 +411,7 @@ static void recover_locked(void) {
   }
   sim_alerts();
   if (ok || strcmp(st.sim, "READY")) {
-    if (ok && lost_posted) event_post("Mobile network back (%s)", st.oper[0] ? st.oper : "registered");
+    if (ok && lost_posted) event_alert("Mobile network back (%s)", st.oper[0] ? st.oper : "registered");
     if (ok) lost_posted = false;
     unreg_since_us = 0;
     radio_cycles = 0;
@@ -422,7 +422,7 @@ static void recover_locked(void) {
   if (!lost_posted) {
     lost_posted = true;
     int s = st.reg_eps >= 0 ? st.reg_eps : st.reg_cs;
-    event_post("Mobile network lost for 3 min (%s): SMS cannot arrive until it is back", reg_name(s));
+    event_alert("Mobile network lost for 3 min (%s): SMS cannot arrive until it is back", reg_name(s));
   }
   if (last_fix_us && now - last_fix_us < 300LL * 1000000) return;
   last_fix_us = now;
@@ -579,7 +579,7 @@ static void apn_step_locked(void) {
   }
   apn_gave_up = true;
   devlog("modem: registration still denied after trying %d APNs; set the APN under Settings > Internet", apn_ntried);
-  event_post("Mobile network denies registration with every APN tried; set the SIM's APN under Settings > Internet");
+  event_alert("Mobile network denies registration with every APN tried; set the SIM's APN under Settings > Internet");
 }
 
 static void read_sim_ids_locked(void);
@@ -905,7 +905,7 @@ static void modem_task(void *arg) {
     int64_t waited = (esp_timer_get_time() - t0) / 1000;
     if (waited > 45000 && !warned) {
       warned = true;
-      event_post("Modem not answering on the serial port after 45 s. Check the 4G DIP switch is ON.");
+      event_alert("Modem not answering on the serial port after 45 s. Check the 4G DIP switch is ON.");
     }
     vTaskDelay(pdMS_TO_TICKS(waited > 60000 ? 5000 : 1000));
   }
@@ -920,7 +920,7 @@ static void modem_task(void *arg) {
       bool ok = false;
       free(cmd_locked("AT", 1500, &ok));
       if (!ok) {
-        if (st.alive) event_post("Modem stopped answering on the serial port");
+        if (st.alive) event_alert("Modem stopped answering on the serial port");
         st.alive = false;
       } else {
         if (!st.alive) {

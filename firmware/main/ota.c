@@ -143,7 +143,7 @@ static void install(void) {
                e == ESP_ERR_OTA_VALIDATE_FAILED ? "image or signature check failed" : esp_err_to_name(e));
     bad_build = avail_build;  // do not download it again every minute
     nvs_set("bad", bad_build);
-    event_post("Update %s refused (%s); it will be skipped", avail_ver, esp_err_to_name(e));
+    event_alert("Update %s refused (%s); it will be skipped", avail_ver, esp_err_to_name(e));
     return;
   }
   nvs_set("try", avail_build);
@@ -207,7 +207,7 @@ static void task(void *arg) {
       set_result("available", "%s is available (build %ld)", avail_ver, (long)avail_build);
       if (notified_build != avail_build) {
         notified_build = avail_build;
-        event_post("Firmware %s is available; install it from the admin page (Updates)", avail_ver);
+        event_alert("Firmware %s is available; install it from the admin page (Updates)", avail_ver);
       }
       continue;
     }
@@ -225,7 +225,7 @@ void ota_start(void) {
       // The bootloader went back: the new version did not confirm it was healthy.
       bad_build = tried;
       nvs_set("bad", bad_build);
-      event_post("Update to build %ld did not start properly; back on %s. That build will be skipped.", (long)tried, FW_VERSION);
+      event_alert("Update to build %ld did not start properly; back on %s. That build will be skipped.", (long)tried, FW_VERSION);
     }
     nvs_set("try", 0);
   }

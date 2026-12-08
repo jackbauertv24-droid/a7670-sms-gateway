@@ -85,7 +85,7 @@ static void lte_task(void *arg) {
     devlog("lte: after the modem restart, 4G data is %s", up ? "up" : "still down");
   }
   if (!up)
-    event_post("4G backup not available: 4G data did not start%s. SMS still work; forwarding needs Wi-Fi until "
+    event_alert("4G backup not available: 4G data did not start%s. SMS still work; forwarding needs Wi-Fi until "
                "this is fixed.", modem_registered() ? "" : " (modem not registered)");
   vTaskDelete(NULL);
 }

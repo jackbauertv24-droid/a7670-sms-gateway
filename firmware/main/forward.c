@@ -400,8 +400,9 @@ static void cur_save(const char *key, uint32_t v) {
 static int latest_event_id(void) {
   char t[8], d[8];
   long long tt;
+  bool al;
   int id = 0, n;
-  while ((n = events_next_after(id, t, sizeof(t), d, sizeof(d), &tt)) > 0) id = n;
+  while ((n = events_next_after(id, t, sizeof(t), d, sizeof(d), &tt, &al)) > 0) id = n;
   return id;
 }
 
@@ -431,7 +432,7 @@ typedef struct {
   fwd_item_t it;
   sms_rec_t rec;
   bool has_rec;
-  char code[16], when[24], device[40], text[220], detail[90];
+  char code[16], when[24], device[40], text[1300], detail[1100];  // the daily message carries the summary
 } work_t;
 
 static void work_free(work_t *w) {
@@ -504,9 +505,13 @@ static bool step(chan_t *c, work_t *w) {
     if (sms_match_code(w->rec.from, w->rec.text, w->code, sizeof(w->code))) w->it.code = w->code;
   } else {
     long long t = 0;
-    ev_id = events_next_after(c->ev_cur, w->text, sizeof(w->text), w->detail, sizeof(w->detail), &t);
+    bool alert = false;
+    ev_id = events_next_after(c->ev_cur, w->text, sizeof(w->text), w->detail, sizeof(w->detail), &t, &alert);
     if (!ev_id) return false;
-    if (!cfg_bool("fw_alerts")) {
+    char mode[12];
+    cfg_get("fw_routine", mode, sizeof(mode));
+    // Routine events go out one by one only in "each" mode; otherwise in the daily summary.
+    if (!cfg_bool("fw_alerts") || (!alert && strcmp(mode, "each"))) {
       c->ev_cur = ev_id;
       return true;
     }
@@ -553,7 +558,7 @@ static bool step(chan_t *c, work_t *w) {
     c->fails = 0;
     work_free(w);
     // Not forwarded on this channel; the SMS stays on the board.
-    event_post("Gave up forwarding %s to %s after %d tries: %.90s", what, c->name, MAX_ITEM_TRIES, c->err);
+    event_alert("Gave up forwarding %s to %s after %d tries: %.90s", what, c->name, MAX_ITEM_TRIES, c->err);
     return true;
   }
   c->next_us = now + (int64_t)fwd_backoff_s(c->fails) * 1000000;
@@ -587,8 +592,19 @@ static void daily_check(void) {
     snprintf(fw + l, sizeof(fw) - l, "%s%s %s", l ? ", " : "", chans[i].name, chans[i].err[0] ? "FAILING" : "ok");
   }
   int64_t up = esp_timer_get_time() / 1000000;
-  event_post("Daily check: up %lld h %lld min; %s; %s; %d SMS on the board; forwarding: %s", up / 3600, up % 3600 / 60,
+  // The routine-event summary is always taken, so each one covers a day.
+  char *dig = ps_malloc(900), *sum = ps_malloc(960);
+  if (dig && sum) {
+    events_digest(dig, 900);
+    char mode[12];
+    cfg_get("fw_routine", mode, sizeof(mode));
+    if (dig[0] && !strcmp(mode, "summary")) snprintf(sum, 960, "\nSince the last daily check:%s", dig);
+    else sum[0] = 0;
+  }
+  event_alert_detail(dig && sum ? sum : "", "Daily check: up %lld h %lld min; %s; %s; %d SMS on the board; forwarding: %s", up / 3600, up % 3600 / 60,
              modem, bat, smsstore_count(), fw[0] ? fw : "off");
+  free(dig);
+  free(sum);
 }
 
 static void task(void *arg) {

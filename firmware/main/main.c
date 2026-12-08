@@ -84,8 +84,12 @@ void app_main(void) {
   ota_start();
   logupload_start();
   forward_start();
-  event_post("Started %s (build %d) after %s%s", FW_VERSION, FW_BUILD, report_reset_reason(),
-             cfg_bool("setup_done") ? "" : ", first-run setup pending");
+  // A crash, watchdog or brownout restart is worth an alert; planned ones are routine.
+  esp_reset_reason_t rr = esp_reset_reason();
+  bool bad = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
+             rr == ESP_RST_BROWNOUT;
+  (bad ? event_alert : event_post)("Started %s (build %d) after %s%s", FW_VERSION, FW_BUILD, report_reset_reason(),
+                                   cfg_bool("setup_done") ? "" : ", first-run setup pending");
 
   // Keep this firmware only if it runs for a minute; otherwise the bootloader
   // goes back to the previous one on the next reset (and OTA skips this build).
@@ -119,14 +123,14 @@ void app_main(void) {
     float v = battery_volts();
     if (v > 0 && v < 3.45f && !battery_low) {
       battery_low = true;
-      event_post("Battery low (%.2f V): connect the charger or the board will switch off", v);
+      event_alert("Battery low (%.2f V): connect the charger or the board will switch off", v);
     } else if (v > 3.7f) {
       battery_low = false;
     }
     size_t low = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     if (!warned && low < 20 * 1024) {
       warned = true;
-      event_post("Warning: internal RAM went down to %u KB free; please send a report", (unsigned)(low / 1024));
+      event_alert("Warning: internal RAM went down to %u KB free; please send a report", (unsigned)(low / 1024));
     }
     vTaskDelay(pdMS_TO_TICKS(30000));
   }

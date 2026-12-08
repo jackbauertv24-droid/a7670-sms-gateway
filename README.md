@@ -75,8 +75,12 @@ every message, so neither Bark's server nor Apple can read the SMS). Each channe
   30 min; an SMS that still fails after 8 tries is skipped with an alert (it stays on the board).
 - **Login codes** are shown on their own line (tap to copy in Telegram).
 - **Filters:** only SMS with a login code; only or never from senders containing given text.
-- **Board alerts** (on by default): restarts and why, mobile network lost for 3 min / back, SIM problems, low
-  battery, forwarding given up. A **daily status message** (09:00 by default) shows the board is alive.
+- **Board alerts** (on by default), sent at once, only for things worth acting on: SIM problems, mobile network
+  lost for 3 min / back, no internet at all for 2 min, 10 min on the 4G backup (and back on Wi-Fi), low battery,
+  crashes, failed updates, forwarding given up.
+- **Routine board messages** (updates installed, Wi-Fi and 4G switching, planned restarts) are by default only
+  counted into the **daily status message** (09:00 by default), e.g. "6x Internet now via 4g, last 14:02";
+  they can also be sent one by one or not at all. The admin page lists every event, alerts in bold.
 - Switching a channel on starts from new messages; it does not replay the inbox.
 
 Webhook body: `{"type":"sms","device":...,"id":7,"from":"+852...","text":"...","sent":"...","parts":1,"code":"123456"|null,"time":<unix>,"local_time":"..."}`;

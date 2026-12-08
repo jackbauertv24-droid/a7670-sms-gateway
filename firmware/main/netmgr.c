@@ -137,7 +137,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         esp_ip4_addr_t c;
         esp_netif_str_to_ip4(ALT[i], &c);
         if (strcmp(ALT[i], ap_ip) && !overlaps(c.addr, e->ip_info.ip.addr, e->ip_info.netmask.addr)) {
-          event_post("Upstream Wi-Fi uses %s too; admin page moved to http://%s/ (also http://smsgateway.local/)", ap_ip,
+          event_alert("Upstream Wi-Fi uses %s too; admin page moved to http://%s/ (also http://smsgateway.local/)", ap_ip,
                      ALT[i]);
           apply_ap_ip(ALT[i]);
           esp_wifi_deauth_sta(0);  // devices rejoin and get an address in the new range
@@ -189,6 +189,34 @@ static bool probe(esp_netif_t *nif) {
   return status == 204 || (status == 200 && len == 0);
 }
 
+// Alerts only for internet trouble that lasts: Wi-Fi without internet for 10 min
+// (running on 4G backup), or no internet at all for 2 min (told once it is back).
+static int64_t offline_since, on4g_since;  // offline since start = 0
+static bool on4g_posted, was_online;
+
+static void uplink_alerts(const char *was, const char *now_name) {
+  int64_t now = esp_timer_get_time();
+  if (!strcmp(now_name, "4g") && strcmp(was, "4g")) on4g_since = now;
+  if (!strcmp(now_name, "wifi") && !strcmp(was, "4g") && on4g_posted) {
+    on4g_posted = false;
+    event_alert("Back on Wi-Fi after %lld min on the 4G backup", (now - on4g_since) / 60000000);
+  }
+}
+
+static void uplink_check(void) {
+  int64_t now = esp_timer_get_time();
+  bool on = netmgr_online();
+  if (!on && was_online) offline_since = now;
+  if (on && !was_online && now - offline_since >= 120000000LL)
+    event_alert("No internet for %lld min (neither Wi-Fi nor 4G); back via %s", (now - offline_since) / 60000000,
+                uplink);
+  was_online = on;
+  if (strcmp(uplink, "4g") || on4g_posted || now - on4g_since < 600000000LL) return;
+  on4g_posted = true;
+  event_alert("On the 4G backup for 10 min: upstream Wi-Fi %s. This uses mobile data.",
+              !sta_has_ip ? "is not connected" : "has no internet");
+}
+
 static void select_uplink(void) {
   esp_netif_t *ppp = lte_netif();
   const char *name = "none";
@@ -199,9 +227,11 @@ static void select_uplink(void) {
   else if (lte_up() && ppp) sel = ppp, name = "4g";
   if (strcmp(name, uplink)) {
     event_post("Internet now via %s (was %s)", name, uplink);
+    uplink_alerts(uplink, name);
     uplink = name;
     if (sel) esp_netif_set_default_netif(sel);
   }
+  uplink_check();
   // Checked every round: a DHCP renewal or a 4G reconnect may overwrite them.
   if (sel == sta_if) use_dns(sta_if, dns_wifi, "Wi-Fi");
   else if (sel) use_dns(sel, dns_lte, "4G");
