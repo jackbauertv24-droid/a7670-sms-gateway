@@ -81,13 +81,26 @@ cJSON *status_json(void) {
 typedef struct {
   char *b;
   size_t len, cap;
+  bool cut;  // ran out of memory: the rest is left out
 } sb_t;
 
 static void put(sb_t *s, const char *t) {
+  if (s->cut) return;
   size_t n = strlen(t);
   if (s->len + n + 1 > s->cap) {
-    s->cap = (s->len + n + 1) * 2;
-    s->b = heap_caps_realloc(s->b, s->cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t ncap = (s->len + n + 1) * 2;
+    char *grown = heap_caps_realloc(s->b, ncap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!grown) {  // keep what is there (or nothing: callers handle NULL)
+      s->cut = true;
+      static const char note[] = "\n(report cut short: out of memory)\n";
+      if (s->b && s->cap - s->len > sizeof(note)) {
+        memcpy(s->b + s->len, note, sizeof(note));
+        s->len += sizeof(note) - 1;
+      }
+      return;
+    }
+    s->b = grown;
+    s->cap = ncap;
   }
   memcpy(s->b + s->len, t, n + 1);
   s->len += n;

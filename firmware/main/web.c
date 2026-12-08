@@ -382,7 +382,7 @@ static esp_err_t h_at(httpd_req_t *req) {
   cJSON_Delete(o);
   cJSON *out = cJSON_CreateObject();
   cJSON_AddBoolToObject(out, "ok", ok);
-  cJSON_AddStringToObject(out, "reply", r ? r : "");
+  cJSON_AddStringToObject(out, "reply", r ? r : "(the board had no memory to keep the reply)");
   free(r);
   return send_json(req, out);
 }

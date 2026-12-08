@@ -230,6 +230,9 @@ static bool lock_brief(void) { return xSemaphoreTake(lock, pdMS_TO_TICKS(300)) =
 
 int64_t modem_busy_ms(void) { return busy_since_us ? (esp_timer_get_time() - busy_since_us) / 1000 : 0; }
 
+// Sends one AT command and returns its reply lines (free them), or NULL if there was
+// no memory to keep the reply; *ok_out is the modem's answer either way. The reply is
+// always read to its final line, so the next command never sees this one's leftovers.
 static char *cmd_locked(const char *cmd, int timeout_ms, bool *ok_out) {
   char line[2048];
   snprintf(busy_cmd, sizeof(busy_cmd), "%.40s", cmd);
@@ -238,9 +241,13 @@ static char *cmd_locked(const char *cmd, int timeout_ms, bool *ok_out) {
   devlog("AT> %s", cmd);
   uart_write_bytes(UART, cmd, strlen(cmd));
   uart_write_bytes(UART, "\r", 1);
+  // PSRAM first (megabytes free), internal RAM only as a fallback: replies are
+  // frequent and internal RAM is the scarce pool.
   size_t cap = 1024, len = 0;
-  char *resp = malloc(cap);
-  resp[0] = 0;
+  char *resp = heap_caps_malloc_prefer(cap, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+  bool cut = false;  // no memory to grow: later lines are read but not kept
+  if (resp) resp[0] = 0;
+  else devlog("AT! no memory for the reply to %.40s; reading it without keeping it", cmd);
   bool ok = false, done = false;
   int64_t until = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
   while (esp_timer_get_time() < until) {
@@ -258,13 +265,22 @@ static char *cmd_locked(const char *cmd, int timeout_ms, bool *ok_out) {
       break;
     }
     size_t ll = strlen(line);
-    if (len + ll + 2 > cap) {
-      cap = (len + ll + 2) * 2;
-      resp = realloc(resp, cap);
+    if (resp && !cut && len + ll + 2 > cap) {
+      size_t ncap = (len + ll + 2) * 2;
+      char *grown = heap_caps_realloc_prefer(resp, ncap, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+      if (grown) {
+        resp = grown;
+        cap = ncap;
+      } else {
+        cut = true;  // whole lines only: what is kept stays parseable
+        devlog("AT! no memory: reply to %.40s cut at %u bytes", cmd, (unsigned)len);
+      }
     }
-    if (len) resp[len++] = '\n';
-    memcpy(resp + len, line, ll + 1);
-    len += ll;
+    if (resp && !cut) {
+      if (len) resp[len++] = '\n';
+      memcpy(resp + len, line, ll + 1);
+      len += ll;
+    }
     if (fin) {
       done = true;
       break;
@@ -272,6 +288,10 @@ static char *cmd_locked(const char *cmd, int timeout_ms, bool *ok_out) {
   }
   if (!done) devlog("AT! timeout after %d ms: %s", timeout_ms, cmd);
   busy_since_us = 0;
+  if (cut && len == 0) {  // nothing kept at all: say "no reply", not an empty one
+    free(resp);
+    resp = NULL;
+  }
   if (ok_out) *ok_out = ok;
   return resp;
 }
@@ -290,6 +310,7 @@ static void cmd_quiet(const char *cmd, int timeout_ms) { free(cmd_locked(cmd, ti
 // Value after "PREFIX:" on the line that has it.
 static void field(const char *resp, const char *prefix, char *out, size_t cap) {
   out[0] = 0;
+  if (!resp) return;
   const char *p = strstr(resp, prefix);
   if (!p) return;
   p += strlen(prefix);
@@ -303,7 +324,7 @@ static void field(const char *resp, const char *prefix, char *out, size_t cap) {
 // First line unless it is a header or an error (e.g. IMEI for AT+CGSN).
 static void bare(const char *resp, char *out, size_t cap) {
   out[0] = 0;
-  if (resp[0] == '+' || strstr(resp, "ERROR")) return;
+  if (!resp || resp[0] == '+' || strstr(resp, "ERROR")) return;
   size_t n = strcspn(resp, "\n");
   if (n >= cap) n = cap - 1;
   memcpy(out, resp, n);
@@ -466,9 +487,12 @@ static void apn_reset(void) {
   apn_change_us = 0;
 }
 
-static void stored_apn_locked(char *have, size_t cap) {
+// Returns false if the reply could not be read (no memory): `have` is then unknown,
+// not empty, and nothing may be decided from it.
+static bool stored_apn_locked(char *have, size_t cap) {
   have[0] = 0;
   char *r = q("AT+CGDCONT?", 3000);
+  if (!r) return false;
   const char *p = strstr(r, "+CGDCONT: 1,");
   if (p) {
     char line[200];
@@ -487,6 +511,7 @@ static void stored_apn_locked(char *have, size_t cap) {
       }
   }
   free(r);
+  return true;
 }
 
 static void set_apn_locked(const char *have, const char *apn, const char *why) {
@@ -542,8 +567,8 @@ static void apn_step_locked(void) {
   if (strchr(want, '"')) want[0] = 0;
   if (want[0]) {
     if (apn_done) return;
+    if (!stored_apn_locked(have, sizeof(have))) return;  // try again on the next check
     apn_done = true;
-    stored_apn_locked(have, sizeof(have));
     if (strcmp(have, want)) set_apn_locked(have, want, "from settings");
     else devlog("modem: APN \"%s\" (from settings)", have);
     return;
@@ -554,8 +579,8 @@ static void apn_step_locked(void) {
   bool reg = reg_ok(st.reg_cs) || reg_ok(st.reg_eps);
   if (reg) {
     if (!apn_saved) {
+      if (!stored_apn_locked(have, sizeof(have))) return;
       apn_saved = true;
-      stored_apn_locked(have, sizeof(have));
       devlog("modem: registered with APN \"%s\" (network %s; Android lists \"%s\")", have, plmn, listed ? listed : "none");
       apn_remember(plmn, have);
     }
@@ -564,7 +589,7 @@ static void apn_step_locked(void) {
   bool denied = st.reg_cs == 3 || st.reg_eps == 3;
   int64_t now = esp_timer_get_time();
   if (!denied || apn_gave_up || (apn_change_us && now - apn_change_us < 60LL * 1000000)) return;
-  stored_apn_locked(have, sizeof(have));
+  if (!stored_apn_locked(have, sizeof(have))) return;
   apn_mark_tried(have);
   char mem[64];
   if (!apn_memory(plmn, mem, sizeof(mem))) mem[0] = 0;
@@ -585,32 +610,50 @@ static void apn_step_locked(void) {
 
 static void read_sim_ids_locked(void);
 
+// A status reply that could not be kept (no memory): keep the last known state and
+// try again at the next check (15 s), rather than act on a reply that only looks empty
+// (it would read as "not registered" and start modem recovery).
+#define REPLY_OR_SKIP(r)                                              \
+  do {                                                                \
+    if (!(r)) {                                                       \
+      devlog("modem: status check skipped (no memory for a reply)"); \
+      return;                                                         \
+    }                                                                 \
+  } while (0)
+
 static void refresh_locked(void) {
   char v[160];
   char *r = q("AT+CPIN?", 3000);
+  REPLY_OR_SKIP(r);
   field(r, "+CPIN:", st.sim, sizeof(st.sim));
   if (!st.sim[0]) snprintf(st.sim, sizeof(st.sim), "%.31s", r);
   free(r);
   r = q("AT+CSQ", 2000);
+  REPLY_OR_SKIP(r);
   field(r, "+CSQ:", v, sizeof(v));
   st.csq = v[0] ? atoi(v) : 99;
   free(r);
   r = q("AT+CREG?", 2000);
+  REPLY_OR_SKIP(r);
   field(r, "+CREG:", v, sizeof(v));
   st.reg_cs = second_number(v);
   free(r);
   r = q("AT+CEREG?", 2000);
+  REPLY_OR_SKIP(r);
   field(r, "+CEREG:", v, sizeof(v));
   st.reg_eps = second_number(v);
   free(r);
   r = q("AT+COPS?", 5000);
+  REPLY_OR_SKIP(r);
   field(r, "+COPS:", v, sizeof(v));
   quoted(v, 0, st.oper, sizeof(st.oper));
   free(r);
   r = q("AT+CPSI?", 3000);
+  REPLY_OR_SKIP(r);
   field(r, "+CPSI:", st.cpsi, sizeof(st.cpsi));
   free(r);
   r = q("AT+CPMS?", 3000);
+  REPLY_OR_SKIP(r);
   field(r, "+CPMS:", st.cpms, sizeof(st.cpms));
   free(r);
   if (!strcmp(st.sim, "READY") && (!st.imsi[0] || strstr(st.imsi, "ERROR"))) read_sim_ids_locked();
@@ -700,7 +743,7 @@ static void identify_locked(void) {
   char pin[12];
   cfg_get("sim_pin", pin, sizeof(pin));
   r = q("AT+CPIN?", 3000);
-  if (strstr(r, "SIM PIN") && pin[0]) {
+  if (r && strstr(r, "SIM PIN") && pin[0]) {
     char c[32];
     snprintf(c, sizeof(c), "AT+CPIN=%s", pin);
     devlog("modem: SIM asks for a PIN, sending the configured one");
