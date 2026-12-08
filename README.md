@@ -37,6 +37,12 @@ an update signed with the same key as the firmware it runs; the key is a reposit
 A new version must run for a minute before it is confirmed; if it does not, the bootloader goes back to the
 previous one and the board skips that build.
 
+**Connection watchdog.** The board counts real traffic as proof of internet: update checks, log uploads,
+forwarded messages. After 10 minutes without any, it checks the release URL itself (every 5 minutes). If a
+network link is up but nothing has reached the internet for 30 minutes, it restarts itself, at most once every
+6 hours. If that happens within 24 hours of an update, it goes back to the previous firmware instead and skips
+that build, so a release that breaks the connection repairs itself without anyone at the board.
+
 ## First install (USB cable, once)
 
 1. Board switches: **4G ON**, **USB hub ON**, **USB route OFF** (modem USB to the ESP32, for 4G data).

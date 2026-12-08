@@ -15,6 +15,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "events.h"
+#include "health.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lte.h"
@@ -100,6 +101,7 @@ static bool fetch_manifest(void) {
       snprintf(url_ota, sizeof(url_ota), "%s", u);
       avail_build = (int32_t)bn;
       ok = true;
+      health_ok("update check");
     } else {
       set_result("error", "manifest is not valid");
     }
@@ -221,11 +223,12 @@ void ota_start(void) {
   if (tried) {
     if (tried == FW_BUILD) {
       event_post("Now running %s (build %d)", FW_VERSION, FW_BUILD);
+      health_new_build();
     } else {
       // The bootloader went back: the new version did not confirm it was healthy.
       bad_build = tried;
       nvs_set("bad", bad_build);
-      event_alert("Update to build %ld did not start properly; back on %s. That build will be skipped.", (long)tried, FW_VERSION);
+      event_alert("Update to build %ld did not start properly or lost the internet; back on %s. That build will be skipped.", (long)tried, FW_VERSION);
     }
     nvs_set("try", 0);
   }

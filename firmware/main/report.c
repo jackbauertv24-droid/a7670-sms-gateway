@@ -17,6 +17,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "events.h"
+#include "health.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "forward.h"
@@ -173,6 +174,8 @@ char *report_build(void) {
   put(&s, sum);
   forward_summary(sum, 2048);
   put(&s, sum);
+  health_summary(sum, 2048);
+  put(&s, sum);
   battery_summary(sum, 2048);
   put(&s, sum);
   free(sum);
@@ -233,6 +236,8 @@ char *report_build_brief(const char *newlog, bool lost) {
     logupload_summary(sum, 2048);
     put(&s, sum);
     forward_summary(sum, 2048);
+    put(&s, sum);
+    health_summary(sum, 2048);
     put(&s, sum);
     battery_summary(sum, 2048);
     put(&s, sum);

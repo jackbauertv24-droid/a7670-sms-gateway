@@ -18,6 +18,7 @@
 #include "freertos/task.h"
 #include "barkfmt.h"
 #include "fwdfmt.h"
+#include "health.h"
 #include "mbedtls/aes.h"
 #include "mbedtls/md.h"
 #include "modem_at.h"
@@ -529,6 +530,7 @@ static bool step(chan_t *c, work_t *w) {
   xSemaphoreGive(io);
   if (rc == 0) {
     c->sent++;
+    health_ok(c->name);
     c->fails = 0;
     c->last_ok = time(NULL);
     c->err[0] = 0;

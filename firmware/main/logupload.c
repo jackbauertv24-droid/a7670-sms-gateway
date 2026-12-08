@@ -9,6 +9,7 @@
 
 #include "build_info.h"
 #include "devlog.h"
+#include "health.h"
 #include "esp_core_dump.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -194,6 +195,7 @@ static void upload(void) {
     last_ok_t = time(NULL);
     snprintf(last_path, sizeof(last_path), "%s", path);
     set_result("idle", "uploaded %s", path);
+    health_ok("log upload");
     devlog("logupload: uploaded %s (%s)", path, full ? "full report" : "new log lines");
   } else {
     failures++;

@@ -15,6 +15,7 @@
 #include "esp_spiffs.h"
 #include "esp_system.h"
 #include "events.h"
+#include "health.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "led.h"
@@ -84,6 +85,7 @@ void app_main(void) {
   ota_start();
   logupload_start();
   forward_start();
+  health_start();
   // A crash, watchdog or brownout restart is worth an alert; planned ones are routine.
   esp_reset_reason_t rr = esp_reset_reason();
   bool bad = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
