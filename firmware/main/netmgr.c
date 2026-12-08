@@ -34,6 +34,31 @@ static volatile bool wifi_online, lte_online;
 static const char *volatile uplink = "none";
 static bool sntp_started;
 
+// DNS servers are global in lwIP, and whichever link connects last (Wi-Fi DHCP or
+// 4G) overwrites them. 3's 4G DNS servers only answer over 4G, so lookups over
+// Wi-Fi failed once the cache expired. Each link's servers are kept here and
+// the ones of the link in use are applied.
+static esp_netif_dns_info_t dns_wifi[2], dns_lte[2];
+
+static void save_dns(esp_netif_t *nif, esp_netif_dns_info_t *to) {
+  esp_netif_get_dns_info(nif, ESP_NETIF_DNS_MAIN, &to[0]);
+  esp_netif_get_dns_info(nif, ESP_NETIF_DNS_BACKUP, &to[1]);
+}
+
+static void use_dns(esp_netif_t *nif, esp_netif_dns_info_t *want, const char *name) {
+  if (!want[0].ip.u_addr.ip4.addr) return;  // this link gave no DNS server: keep what is set
+  esp_netif_dns_info_t cur;
+  esp_netif_get_dns_info(nif, ESP_NETIF_DNS_MAIN, &cur);
+  if (cur.ip.u_addr.ip4.addr == want[0].ip.u_addr.ip4.addr) return;
+  esp_netif_set_dns_info(nif, ESP_NETIF_DNS_MAIN, &want[0]);
+  if (want[1].ip.u_addr.ip4.addr) esp_netif_set_dns_info(nif, ESP_NETIF_DNS_BACKUP, &want[1]);
+  devlog("dns: using the %s DNS servers (" IPSTR ")", name, IP2STR(&want[0].ip.u_addr.ip4));
+}
+
+static void on_ppp_ip(void *arg, esp_event_base_t base, int32_t id, void *data) {
+  save_dns(lte_netif(), dns_lte);
+}
+
 // ---------- board Wi-Fi (admin page) ----------
 
 static void apply_ap_ip(const char *ip) {
@@ -103,6 +128,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
     snprintf(sta_ip, sizeof(sta_ip), IPSTR, IP2STR(&e->ip_info.ip));
     sta_has_ip = true;
     event_post("Joined upstream Wi-Fi as %s", sta_ip);
+    save_dns(sta_if, dns_wifi);
     esp_ip4_addr_t a;
     esp_netif_str_to_ip4(ap_ip, &a);
     if (overlaps(a.addr, e->ip_info.ip.addr, e->ip_info.netmask.addr)) {
@@ -176,6 +202,9 @@ static void select_uplink(void) {
     uplink = name;
     if (sel) esp_netif_set_default_netif(sel);
   }
+  // Checked every round: a DHCP renewal or a 4G reconnect may overwrite them.
+  if (sel == sta_if) use_dns(sta_if, dns_wifi, "Wi-Fi");
+  else if (sel) use_dns(sel, dns_lte, "4G");
   if (!sntp_started && sel && netmgr_online()) {
     char ntp[64];
     cfg_get("ntp", ntp, sizeof(ntp));
@@ -229,6 +258,7 @@ void netmgr_start(void) {
   ESP_ERROR_CHECK(esp_wifi_init(&ic));
   esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
   esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
+  esp_event_handler_register(IP_EVENT, IP_EVENT_PPP_GOT_IP, on_ppp_ip, NULL);
   esp_wifi_set_storage(WIFI_STORAGE_RAM);
   esp_wifi_set_mode(WIFI_MODE_APSTA);
   wifi_config_t ac = {0};
