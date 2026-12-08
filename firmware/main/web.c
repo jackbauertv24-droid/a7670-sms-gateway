@@ -20,6 +20,7 @@
 #include "netmgr.h"
 #include "forward.h"
 #include "logupload.h"
+#include "lte.h"
 #include "ota.h"
 #include "report.h"
 #include "settings.h"
@@ -134,10 +135,11 @@ static esp_err_t send_text_chunked(httpd_req_t *req, const char *text, const cha
 
 static void restart_later(void *arg) {
   vTaskDelay(pdMS_TO_TICKS(1500));
+  lte_shutdown();
   esp_restart();
 }
 
-static void schedule_restart(void) { xTaskCreate(restart_later, "restart", 2048, NULL, 1, NULL); }
+static void schedule_restart(void) { xTaskCreate(restart_later, "restart", 4096, NULL, 1, NULL); }
 
 static esp_err_t h_index(httpd_req_t *req) {
   if (auth(req) != ESP_OK) return ESP_OK;

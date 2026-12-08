@@ -17,6 +17,7 @@
 #include "events.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lte.h"
 #include "netmgr.h"
 #include "nvs.h"
 #include "settings.h"
@@ -149,6 +150,7 @@ static void install(void) {
   set_result("restarting", "%s installed, restarting", avail_ver);
   event_post("Update %s installed (from %s); restarting", avail_ver, FW_VERSION);
   vTaskDelay(pdMS_TO_TICKS(2000));
+  lte_shutdown();
   esp_restart();
 }
 

@@ -58,3 +58,8 @@ CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
 
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_SPIFFS_MAX_PARTITIONS=1
+
+# USB modem library: after a modem restart the SIM and the network take longer
+# than 5 x 2 s to come back, and a failed check parks the library for good.
+# 15 x 2 s gives each start-up check 30 s.
+CONFIG_MODEM_OPERATION_RETRY_TIMES=15

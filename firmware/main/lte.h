@@ -9,3 +9,6 @@ void lte_start(void);
 bool lte_up(void);
 esp_netif_t *lte_netif(void);
 void lte_status_json(cJSON *root);
+// Closes an active 4G data session cleanly (up to 6 s). Call before a planned
+// restart: the modem keeps running, and a session left open blocks the next start.
+void lte_shutdown(void);

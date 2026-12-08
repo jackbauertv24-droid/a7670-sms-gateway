@@ -11,7 +11,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "iot_usbh_cdc.h"
+#include "freertos/semphr.h"
 #include "iot_usbh_modem.h"
+#include "modem_at.h"
 #include "settings.h"
 
 // Espressif lists the A7670E (VID 1E0E, PID 9011, modem interface 5) as tested.
@@ -70,12 +72,40 @@ static void lte_task(void *arg) {
   e = usbh_modem_install(&mc);
   installed = (e == ESP_OK);
   devlog("lte: usb modem driver installed (%s), APN %s", esp_err_to_name(e), apn[0] ? apn : "(modem default)");
-  // Report once if the modem never shows up on USB.
+  // The USB modem library gives up for good if its first dial-up fails, which
+  // happens when the modem is still in a data session from before the ESP32
+  // restarted (the modem keeps running). A modem restart makes the library start
+  // over, so: once per start, if 4G data is not up after a minute although the
+  // modem is registered, restart the modem; then report if it is still down.
   vTaskDelay(pdMS_TO_TICKS(60000));
+  if (!up && modem_registered()) {
+    devlog("lte: 4G data not up after 60 s although the modem is registered");
+    modem_restart("4G data did not start");
+    for (int i = 0; i < 120 && !up; i++) vTaskDelay(pdMS_TO_TICKS(1000));
+    devlog("lte: after the modem restart, 4G data is %s", up ? "up" : "still down");
+  }
   if (!up)
-    event_post("4G data not up after 60 s. Check the USB DIP switch routes the modem to the ESP32, the SIM has "
-               "data, and the APN.");
+    event_post("4G backup not available: 4G data did not start%s. SMS still work; forwarding needs Wi-Fi until "
+               "this is fixed.", modem_registered() ? "" : " (modem not registered)");
   vTaskDelete(NULL);
+}
+
+static void stop_task(void *arg) {
+  usbh_modem_ppp_auto_connect(false);
+  usbh_modem_ppp_stop();
+  xSemaphoreGive((SemaphoreHandle_t)arg);
+  vTaskDelete(NULL);
+}
+
+void lte_shutdown(void) {
+  if (!installed || !up) return;
+  devlog("lte: closing the 4G data session before the restart");
+  SemaphoreHandle_t done = xSemaphoreCreateBinary();
+  if (!done) return;
+  if (xTaskCreate(stop_task, "lte_stop", 4096, done, 5, NULL) != pdPASS) return;
+  bool ok = xSemaphoreTake(done, pdMS_TO_TICKS(6000)) == pdTRUE;
+  devlog("lte: 4G data session %s", ok ? "closed" : "did not close within 6 s");
+  // The semaphore is left alone if the task may still use it.
 }
 
 void lte_start(void) {
@@ -87,7 +117,7 @@ void lte_start(void) {
   cfg_get("apn", apn, sizeof(apn));
   esp_event_handler_register(IP_EVENT, IP_EVENT_PPP_GOT_IP, on_ip, NULL);
   esp_event_handler_register(IP_EVENT, IP_EVENT_PPP_LOST_IP, on_ip, NULL);
-  xTaskCreatePinnedToCore(lte_task, "lte", 6144, NULL, 5, NULL, 0);
+  xTaskCreatePinnedToCore(lte_task, "lte", 8192, NULL, 5, NULL, 0);  // modem_restart uses a 2 KB line buffer
 }
 
 bool lte_up(void) { return up; }

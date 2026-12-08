@@ -28,6 +28,10 @@ void modem_radio(int *csq, char *oper, size_t ocap, char *cpsi, size_t ccap);
 // Own number as read from the SIM (+CNUM), "" if unknown.
 void modem_own_number(char *out, size_t cap);
 void modem_status_json(cJSON *root);
+// True if the modem is registered on a mobile network (home or roaming).
+bool modem_registered(void);
+// Restarts the modem (about 20 s without network); not counted as a power problem.
+void modem_restart(const char *why);
 // One line for messages: SIM state, registration, operator and signal.
 void modem_brief(char *out, size_t cap);
 // Short summary for the report.

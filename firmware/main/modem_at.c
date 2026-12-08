@@ -1227,3 +1227,18 @@ done:
   devlog("sms: sent %d of %d part(s) to %s", sent, n, to);
   return sent == n ? n : -1;
 }
+
+bool modem_registered(void) {
+  if (!lock_brief()) return false;
+  bool ok = reg_ok(st.reg_cs) || reg_ok(st.reg_eps);
+  xSemaphoreGive(lock);
+  return ok;
+}
+
+void modem_restart(const char *why) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  devlog("modem: restarting the modem (%s)", why);
+  reset_requested = true;
+  free(q("AT+CRESET", 5000));
+  xSemaphoreGive(lock);
+}
