@@ -24,6 +24,7 @@
 #include "psram_task.h"
 #include "settings.h"
 #include "textutil.h"
+#include "uplink.h"
 
 static esp_netif_t *ap_if, *sta_if;
 static volatile bool sta_connected, sta_has_ip, reconnect_now, recheck_now;
@@ -34,48 +35,40 @@ static volatile bool wifi_online, lte_online;
 static const char *volatile uplink = "none";
 static bool sntp_started;
 
-// DNS servers are global in lwIP, and whichever link connects last (Wi-Fi DHCP or
-// 4G) overwrites them. 3's 4G DNS servers only answer over 4G, so lookups over
-// Wi-Fi failed once the cache expired. Each link's servers are kept here and
-// the ones of the link in use are applied.
-static esp_netif_dns_info_t dns_wifi[2], dns_lte[2];
+// DNS servers per link and the outage alerts are decided in core/uplink.c
+// (host-tested); this file only reads and writes lwIP's global DNS list.
+static ul_dns_t dns;
+static ul_watch_t watch;
 
-static void save_dns(esp_netif_t *nif, esp_netif_dns_info_t *to) {
-  esp_netif_get_dns_info(nif, ESP_NETIF_DNS_MAIN, &to[0]);
-  esp_netif_get_dns_info(nif, ESP_NETIF_DNS_BACKUP, &to[1]);
+static void read_dns(esp_netif_t *nif, uint32_t cur[2]) {
+  esp_netif_dns_info_t i[2] = {0};
+  esp_netif_get_dns_info(nif, ESP_NETIF_DNS_MAIN, &i[0]);
+  esp_netif_get_dns_info(nif, ESP_NETIF_DNS_BACKUP, &i[1]);
+  cur[0] = i[0].ip.u_addr.ip4.addr;
+  cur[1] = i[1].ip.u_addr.ip4.addr;
 }
 
-static bool same_dns(const esp_netif_dns_info_t *a, const esp_netif_dns_info_t *b) {
-  uint32_t x = a[0].ip.u_addr.ip4.addr;
-  return !x || x == b[0].ip.u_addr.ip4.addr || x == b[1].ip.u_addr.ip4.addr;
-}
-
-// The DHCP client does not always replace servers that are already set, so what
-// is read after joining may still be the other link's. Then: `main` (the Wi-Fi
-// router; 0 = none) and a public resolver.
-static void fix_dns(esp_netif_dns_info_t *to, const esp_netif_dns_info_t *other, uint32_t main, const char *pub) {
-  if (!same_dns(to, other)) return;
-  memset(to, 0, 2 * sizeof(*to));
-  to[0].ip.type = to[1].ip.type = ESP_IPADDR_TYPE_V4;
-  esp_ip4_addr_t p;
-  esp_netif_str_to_ip4(pub, &p);
-  to[0].ip.u_addr.ip4.addr = main ? main : p.addr;
-  to[1].ip.u_addr.ip4.addr = p.addr;
-}
-
-static void use_dns(esp_netif_t *nif, esp_netif_dns_info_t *want, const char *name) {
-  if (!want[0].ip.u_addr.ip4.addr) return;  // this link gave no DNS server: keep what is set
-  esp_netif_dns_info_t cur;
-  esp_netif_get_dns_info(nif, ESP_NETIF_DNS_MAIN, &cur);
-  if (cur.ip.u_addr.ip4.addr == want[0].ip.u_addr.ip4.addr) return;
-  esp_netif_set_dns_info(nif, ESP_NETIF_DNS_MAIN, &want[0]);
-  if (want[1].ip.u_addr.ip4.addr) esp_netif_set_dns_info(nif, ESP_NETIF_DNS_BACKUP, &want[1]);
-  devlog("dns: using the %s DNS servers (" IPSTR ")", name, IP2STR(&want[0].ip.u_addr.ip4));
+static void use_dns(esp_netif_t *nif, ul_link_t link) {
+  const uint32_t *want = ul_dns_for(&dns, link);
+  if (!want) return;
+  uint32_t cur[2];
+  read_dns(nif, cur);
+  if (cur[0] == want[0]) return;
+  for (int k = 0; k < 2; k++) {
+    if (!want[k]) continue;
+    esp_netif_dns_info_t i = {0};
+    i.ip.type = ESP_IPADDR_TYPE_V4;
+    i.ip.u_addr.ip4.addr = want[k];
+    esp_netif_set_dns_info(nif, k ? ESP_NETIF_DNS_BACKUP : ESP_NETIF_DNS_MAIN, &i);
+  }
+  esp_ip4_addr_t a = {.addr = want[0]};
+  devlog("dns: using the %s DNS servers (" IPSTR ")", link == UL_WIFI ? "Wi-Fi" : "4G", IP2STR(&a));
 }
 
 static void on_ppp_ip(void *arg, esp_event_base_t base, int32_t id, void *data) {
-  save_dns(lte_netif(), dns_lte);
-  if (dns_wifi[0].ip.u_addr.ip4.addr) fix_dns(dns_lte, dns_wifi, 0, "8.8.8.8");
+  uint32_t cur[2];
+  read_dns(lte_netif(), cur);
+  ul_dns_lte_up(&dns, cur);
 }
 
 // ---------- board Wi-Fi (admin page) ----------
@@ -147,9 +140,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
     snprintf(sta_ip, sizeof(sta_ip), IPSTR, IP2STR(&e->ip_info.ip));
     sta_has_ip = true;
     event_post("Joined upstream Wi-Fi as %s", sta_ip);
-    save_dns(sta_if, dns_wifi);
-    if (dns_lte[0].ip.u_addr.ip4.addr) fix_dns(dns_wifi, dns_lte, e->ip_info.gw.addr, "1.1.1.1");
-    devlog("dns: Wi-Fi DNS " IPSTR, IP2STR(&dns_wifi[0].ip.u_addr.ip4));
+    uint32_t cur[2];
+    read_dns(sta_if, cur);
+    ul_dns_wifi_joined(&dns, cur, e->ip_info.gw.addr);
+    esp_ip4_addr_t wd = {.addr = dns.wifi[0]};
+    devlog("dns: Wi-Fi DNS " IPSTR, IP2STR(&wd));
     esp_ip4_addr_t a;
     esp_netif_str_to_ip4(ap_ip, &a);
     if (overlaps(a.addr, e->ip_info.ip.addr, e->ip_info.netmask.addr)) {
@@ -210,52 +205,26 @@ static bool probe(esp_netif_t *nif) {
   return status == 204 || (status == 200 && len == 0);
 }
 
-// Alerts only for internet trouble that lasts: Wi-Fi without internet for 10 min
-// (running on 4G backup), or no internet at all for 2 min (told once it is back).
-static int64_t offline_since, on4g_since;  // offline since start = 0
-static bool on4g_posted, was_online;
-
-static void uplink_alerts(const char *was, const char *now_name) {
-  int64_t now = esp_timer_get_time();
-  if (!strcmp(now_name, "4g") && strcmp(was, "4g")) on4g_since = now;
-  if (!strcmp(now_name, "wifi") && !strcmp(was, "4g") && on4g_posted) {
-    on4g_posted = false;
-    event_alert("Back on Wi-Fi after %lld min on the 4G backup", (now - on4g_since) / 60000000);
-  }
-}
-
-static void uplink_check(void) {
-  int64_t now = esp_timer_get_time();
-  bool on = netmgr_online();
-  if (!on && was_online) offline_since = now;
-  if (on && !was_online && now - offline_since >= 120000000LL)
-    event_alert("No internet for %lld min (neither Wi-Fi nor 4G); back via %s", (now - offline_since) / 60000000,
-                uplink);
-  was_online = on;
-  if (strcmp(uplink, "4g") || on4g_posted || now - on4g_since < 600000000LL) return;
-  on4g_posted = true;
-  event_alert("On the 4G backup for 10 min: upstream Wi-Fi %s. This uses mobile data.",
-              !sta_has_ip ? "is not connected" : "has no internet");
-}
-
 static void select_uplink(void) {
   esp_netif_t *ppp = lte_netif();
-  const char *name = "none";
-  esp_netif_t *sel = NULL;
-  if (sta_has_ip && wifi_online) sel = sta_if, name = "wifi";
-  else if (lte_up() && ppp && lte_online) sel = ppp, name = "4g";
-  else if (sta_has_ip) sel = sta_if, name = "wifi";
-  else if (lte_up() && ppp) sel = ppp, name = "4g";
+  ul_link_t link = ul_select(sta_has_ip, wifi_online, lte_up() && ppp, lte_online);
+  esp_netif_t *sel = link == UL_WIFI ? sta_if : link == UL_LTE ? ppp : NULL;
+  const char *name = link == UL_WIFI ? "wifi" : link == UL_LTE ? "4g" : "none";
   if (strcmp(name, uplink)) {
     event_post("Internet now via %s (was %s)", name, uplink);
-    uplink_alerts(uplink, name);
     uplink = name;
     if (sel) esp_netif_set_default_netif(sel);
   }
-  uplink_check();
+  // Alerts only for internet trouble that lasts (see core/uplink.h).
+  int a = ul_watch_step(&watch, esp_timer_get_time(), link, netmgr_online());
+  if (a & UL_ALERT_BACK_WIFI) event_alert("Back on Wi-Fi after %d min on the 4G backup", watch.back_min);
+  if (a & UL_ALERT_WAS_OFFLINE)
+    event_alert("No internet for %d min (neither Wi-Fi nor 4G); back via %s", watch.offline_min, name);
+  if (a & UL_ALERT_ON_4G)
+    event_alert("On the 4G backup for 10 min: upstream Wi-Fi %s. This uses mobile data.",
+                !sta_has_ip ? "is not connected" : "has no internet");
   // Checked every round: a DHCP renewal or a 4G reconnect may overwrite them.
-  if (sel == sta_if) use_dns(sta_if, dns_wifi, "Wi-Fi");
-  else if (sel) use_dns(sel, dns_lte, "4G");
+  if (sel) use_dns(sel, link);
   if (!sntp_started && sel && netmgr_online()) {
     char ntp[64];
     cfg_get("ntp", ntp, sizeof(ntp));
