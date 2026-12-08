@@ -45,6 +45,24 @@ static void save_dns(esp_netif_t *nif, esp_netif_dns_info_t *to) {
   esp_netif_get_dns_info(nif, ESP_NETIF_DNS_BACKUP, &to[1]);
 }
 
+static bool same_dns(const esp_netif_dns_info_t *a, const esp_netif_dns_info_t *b) {
+  uint32_t x = a[0].ip.u_addr.ip4.addr;
+  return !x || x == b[0].ip.u_addr.ip4.addr || x == b[1].ip.u_addr.ip4.addr;
+}
+
+// The DHCP client does not always replace servers that are already set, so what
+// is read after joining may still be the other link's. Then: `main` (the Wi-Fi
+// router; 0 = none) and a public resolver.
+static void fix_dns(esp_netif_dns_info_t *to, const esp_netif_dns_info_t *other, uint32_t main, const char *pub) {
+  if (!same_dns(to, other)) return;
+  memset(to, 0, 2 * sizeof(*to));
+  to[0].ip.type = to[1].ip.type = ESP_IPADDR_TYPE_V4;
+  esp_ip4_addr_t p;
+  esp_netif_str_to_ip4(pub, &p);
+  to[0].ip.u_addr.ip4.addr = main ? main : p.addr;
+  to[1].ip.u_addr.ip4.addr = p.addr;
+}
+
 static void use_dns(esp_netif_t *nif, esp_netif_dns_info_t *want, const char *name) {
   if (!want[0].ip.u_addr.ip4.addr) return;  // this link gave no DNS server: keep what is set
   esp_netif_dns_info_t cur;
@@ -57,6 +75,7 @@ static void use_dns(esp_netif_t *nif, esp_netif_dns_info_t *want, const char *na
 
 static void on_ppp_ip(void *arg, esp_event_base_t base, int32_t id, void *data) {
   save_dns(lte_netif(), dns_lte);
+  if (dns_wifi[0].ip.u_addr.ip4.addr) fix_dns(dns_lte, dns_wifi, 0, "8.8.8.8");
 }
 
 // ---------- board Wi-Fi (admin page) ----------
@@ -129,6 +148,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
     sta_has_ip = true;
     event_post("Joined upstream Wi-Fi as %s", sta_ip);
     save_dns(sta_if, dns_wifi);
+    if (dns_lte[0].ip.u_addr.ip4.addr) fix_dns(dns_wifi, dns_lte, e->ip_info.gw.addr, "1.1.1.1");
+    devlog("dns: Wi-Fi DNS " IPSTR, IP2STR(&dns_wifi[0].ip.u_addr.ip4));
     esp_ip4_addr_t a;
     esp_netif_str_to_ip4(ap_ip, &a);
     if (overlaps(a.addr, e->ip_info.ip.addr, e->ip_info.netmask.addr)) {
