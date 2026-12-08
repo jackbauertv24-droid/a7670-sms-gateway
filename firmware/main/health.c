@@ -20,7 +20,7 @@
 #include "settings.h"
 
 #define MIN_US (60LL * 1000000)
-#define PROBE_AFTER_US (10 * MIN_US)  // own check once nothing else has succeeded for this long
+#define PROBE_AFTER_US (20 * MIN_US)  // own check once nothing else has succeeded for this long
 #define PROBE_EVERY_US (5 * MIN_US)
 #define RESTART_AFTER_US (30 * MIN_US)
 #define RESTART_GAP_S (6 * 3600)
@@ -62,10 +62,7 @@ void health_new_build(void) {
   nv_set("health", "upd_t", clock_ok() ? (int32_t)time(NULL) : 0);  // 0: set once the clock is known
 }
 
-// The release manifest: small, and the same server updates come from.
-static bool probe(void) {
-  char url[260];
-  cfg_get("ota_url", url, sizeof(url));
+static bool get_ok(const char *url) {
   esp_http_client_config_t c = {.url = url, .timeout_ms = 15000, .crt_bundle_attach = esp_crt_bundle_attach,
                                 .max_redirection_count = 5, .buffer_size = 2048, .buffer_size_tx = 1024};
   esp_http_client_handle_t h = esp_http_client_init(&c);
@@ -73,8 +70,17 @@ static bool probe(void) {
   esp_err_t e = esp_http_client_perform(h);
   int status = e == ESP_OK ? esp_http_client_get_status_code(h) : -1;
   esp_http_client_cleanup(h);
-  devlog("health: own internet check: %s", status == 200 ? "ok" : e != ESP_OK ? esp_err_to_name(e) : "HTTP error");
+  devlog("health: own internet check %.40s: %s", url, status == 200 ? "ok" : e != ESP_OK ? esp_err_to_name(e) : "HTTP error");
   return status == 200;
+}
+
+// The release manifest (where updates come from), and if GitHub is down an
+// unrelated server, so a GitHub outage is not taken for a broken board. Neither
+// name is looked up elsewhere, so a stale DNS cache cannot make it pass.
+static bool probe(void) {
+  char url[260];
+  cfg_get("ota_url", url, sizeof(url));
+  return get_ok(url) || get_ok("https://www.cloudflare.com/cdn-cgi/trace");
 }
 
 static bool recently_installed(void) {
