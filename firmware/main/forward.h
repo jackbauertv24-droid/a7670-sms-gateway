@@ -14,7 +14,7 @@
 void forward_start(void);
 void forward_status_json(cJSON *root);
 void forward_summary(char *out, size_t cap);
-// Sends a test message on one channel ("tg", "em", "wh", "nt") at once, with
+// Sends a test message on one channel ("tg", "em", "wh", "nt", "bk") at once, with
 // the saved settings. Returns true if it was delivered; `msg` says what happened.
 bool forward_test(const char *ch, char *msg, size_t cap);
 // Lists the chats that wrote to the Telegram bot recently (to find the chat id).

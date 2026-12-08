@@ -13,9 +13,9 @@ SMS features and applying its lessons (internal-RAM budget, private-by-design re
 |---|---|---|
 | 1 | SMS store and manager, admin page with first-run setup, Wi-Fi with 4G fallback, **signed OTA** (dev mode by default), memory guard | done (v0.1.0) |
 | 2 | Automatic log upload to a private repository (masked, never SMS text); admin page also at `smsgateway.local` on the home Wi-Fi | done (v0.2.0) |
-| 3 | Forwarding to Telegram, email, signed webhook and ntfy, with a durable queue, sender filters, board alerts and a daily status message; automatic APN | done (v0.3.0) |
+| 3 | Forwarding to Telegram, email, signed webhook, ntfy and Bark (AES encrypted), with a durable queue, sender filters, board alerts and a daily status message; automatic APN | done (v0.3.0; Bark v0.3.1) |
 | 4 | Forwarding: MQTT | planned |
-| 5 | Forwarding: Pushover, Bark, Gotify, Discord, Slack, SMS to another number | planned |
+| 5 | Forwarding: Pushover, Gotify, Discord, Slack, SMS to another number | planned |
 | 6 | SIM extras: prepaid keep-alive, USSD balance, missed-call alerts, daily health message | planned |
 
 ## Updates
@@ -66,7 +66,9 @@ The same masking as the report applies; SMS text is never logged.
 Every SMS saved on the board is sent to each channel switched on under **Settings**: **Telegram** (bot token and
 chat id; *Find my chat id* fills it in), **Email** (any SMTP server; port 465 TLS or 587 STARTTLS; Gmail and
 Outlook need an app password), **Webhook** (JSON POST, optionally signed with `X-Signature: sha256=<HMAC-SHA256>`)
-and **ntfy** (push notifications in a browser or the ntfy app, no account). Each channel has a *Send a test* button.
+and **ntfy** (push notifications in a browser or the ntfy app, no account) and **Bark** (iPhone push; with
+**push encryption**: AES-256/192/128-CBC, PKCS7, the same key as in the Bark app, a fresh random IV sent with
+every message, so neither Bark's server nor Apple can read the SMS). Each channel has a *Send a test* button.
 
 - **Nothing is lost.** Each channel remembers, in flash, the last SMS it delivered; whatever arrives while the
   internet or the service is down is sent afterwards, in order. Failures are retried after 30 s, doubling up to

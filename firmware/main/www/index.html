@@ -228,7 +228,7 @@ function renderOta(){
   $('ota_bar').classList.toggle('hidden',o.progress<0);$('ota_fill').style.width=Math.max(0,o.progress)+'%';
 }
 function renderFwd(){const f=st.forward;if(!f)return;const on=f.channels.filter(c=>c.on);
-  $('t_fwd').innerHTML=!f.on?row('Forwarding','off (Settings › Forwarding)','warn'):!on.length?row('Channels','none switched on yet — Settings › Telegram, Email, Webhook or ntfy','warn')
+  $('t_fwd').innerHTML=!f.on?row('Forwarding','off (Settings › Forwarding)','warn'):!on.length?row('Channels','none switched on yet — Settings › Telegram, Email, Webhook, ntfy or Bark','warn')
     :on.map(c=>row(esc(c.name),(c.error?esc(c.error)+(c.retry_in_s?' · retry in '+dur(c.retry_in_s):''):c.last_ok?'ok · last '+ago(c.last_ok):'waiting for the first message')+' · '+c.sent+' sent'+(c.pending?' · '+c.pending+' waiting':'')+(c.skipped?' · '+c.skipped+' filtered':''),c.error?'bad':'ok')).join('')}
 async function ftest(ch){msg('ft_'+ch,'Sending… (up to 30 s)');try{const r=await jpost('/api/fwd/test',{ch});msg('ft_'+ch,r.message,r.ok?'ok':'bad')}catch(e){msg('ft_'+ch,'Failed: '+e,'bad')}}
 async function chats(){msg('ft_tg','Asking Telegram…');try{const r=await (await api('/api/fwd/chats')).json();
@@ -318,7 +318,7 @@ async function loadSettings(){
         else h+='<input id="'+id+'" '+(s.type=='secret'?'type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore ':'')+(s.type=='int'?'inputmode="numeric" ':'')+'value="'+esc(v)+'" placeholder="'+esc(s.def)+'">';}
       if(s.help)h+='<div class="help">'+esc(s.help)+'</div>';
     });
-    const FT={Telegram:'tg',Email:'em',Webhook:'wh',ntfy:'nt'};
+    const FT={Telegram:'tg',Email:'em',Webhook:'wh',ntfy:'nt',Bark:'bk'};
     if(FT[g])h+='<button class="sec" onclick="ftest(\''+FT[g]+'\')">Send a test (save first)</button>'+(g=='Telegram'?'<button class="sec" onclick="chats()">Find my chat id</button>':'')+'<div class="msg" id="ft_'+FT[g]+'"></div>';
     h+='</div>';
   });

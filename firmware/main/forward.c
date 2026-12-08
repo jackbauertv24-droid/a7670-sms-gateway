@@ -16,7 +16,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "barkfmt.h"
 #include "fwdfmt.h"
+#include "mbedtls/aes.h"
 #include "mbedtls/md.h"
 #include "modem_at.h"
 #include "netmgr.h"
@@ -286,11 +288,94 @@ static void nt_missing(char *out, size_t cap) {
   snprintf(out, cap, "%s", !s[0] ? "server" : !t[0] ? "topic" : "");
 }
 
+static void bk_block(void *ctx, unsigned char block[16]) {
+  unsigned char out[16];
+  mbedtls_aes_crypt_ecb((mbedtls_aes_context *)ctx, MBEDTLS_AES_ENCRYPT, block, out);
+  memcpy(block, out, 16);
+}
+
+// Key length the chosen encryption needs (0 = off).
+static int bk_keylen(void) {
+  char e[16];
+  cfg_get("bk_enc", e, sizeof(e));
+  return !strcmp(e, "aes256-cbc") ? 32 : !strcmp(e, "aes192-cbc") ? 24 : !strcmp(e, "aes128-cbc") ? 16 : 0;
+}
+
+static int bk_send(const fwd_item_t *m, char *err, size_t ecap) {
+  char server[130], dev[80], key[40], url[230], resp[200];
+  cfg_get("bk_server", server, sizeof(server));
+  cfg_get("bk_key", dev, sizeof(dev));
+  size_t sl = strlen(server);
+  while (sl && server[sl - 1] == '/') server[--sl] = 0;
+  char *json = bark_json(m);
+  char *body = NULL;
+  int keylen = bk_keylen();
+  hdr_t h[1] = {{"Content-Type", "application/json"}};
+  if (json && keylen) {
+    cfg_get("bk_ekey", key, sizeof(key));
+    if ((int)strlen(key) != keylen) {
+      free(json);
+      memset(key, 0, sizeof(key));
+      snprintf(err, ecap, "the encryption key must be exactly %d characters", keylen);
+      return -1;
+    }
+    // A fresh IV for every message, sent with it (Bark uses it instead of the saved one).
+    static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    char iv[16];
+    for (int i = 0; i < 16; i++) iv[i] = A[esp_random() % (sizeof(A) - 1)];
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    char *ct = NULL;
+    if (mbedtls_aes_setkey_enc(&aes, (const unsigned char *)key, (unsigned)keylen * 8) == 0)
+      ct = bark_encrypt_cbc(json, iv, bk_block, &aes);
+    mbedtls_aes_free(&aes);
+    memset(key, 0, sizeof(key));
+    if (ct) body = bark_form(ct, iv);
+    free(ct);
+    snprintf(url, sizeof(url), "%s/%s", server, dev);
+    h[0] = (hdr_t){"Content-Type", "application/x-www-form-urlencoded"};
+  } else if (json) {
+    sbuf_t b;  // {"device_key":"...", <notification fields>}
+    sb_init(&b);
+    sb_add(&b, "{\"device_key\":");
+    sb_json_str(&b, dev);
+    sb_add(&b, ",");
+    sb_add(&b, json + 1);
+    body = sb_take(&b);
+    snprintf(url, sizeof(url), "%s/push", server);
+    h[0] = (hdr_t){"Content-Type", "application/json"};
+  }
+  free(json);
+  if (!body) {
+    snprintf(err, ecap, "out of memory");
+    return -1;
+  }
+  int st = http_req(url, true, body, h, 1, resp, sizeof(resp), err, ecap);
+  free(body);
+  memset(url, 0, sizeof(url));
+  if (st == 200) return 0;
+  if (st > 0) {
+    char e[120];
+    json_field(resp, "message", e, sizeof(e));
+    snprintf(err, ecap, "Bark HTTP %d: %s", st, e[0] ? e : "no details");
+  }
+  return -1;
+}
+
+static void bk_missing(char *out, size_t cap) {
+  char s[130], k[80], e[40];
+  cfg_get("bk_server", s, sizeof(s));
+  cfg_get("bk_key", k, sizeof(k));
+  cfg_get("bk_ekey", e, sizeof(e));
+  snprintf(out, cap, "%s", !s[0] ? "server" : !k[0] ? "device key" : (bk_keylen() && !e[0]) ? "encryption key" : "");
+}
+
 static chan_t chans[] = {
     {.key = "tg", .name = "Telegram", .on_key = "tg_on", .send = tg_send, .missing = tg_missing},
     {.key = "em", .name = "Email", .on_key = "em_on", .send = em_send, .missing = em_missing},
     {.key = "wh", .name = "Webhook", .on_key = "wh_on", .send = wh_send, .missing = wh_missing},
     {.key = "nt", .name = "ntfy", .on_key = "nt_on", .send = nt_send, .missing = nt_missing},
+    {.key = "bk", .name = "Bark", .on_key = "bk_on", .send = bk_send, .missing = bk_missing},
 };
 #define NCH (sizeof(chans) / sizeof(chans[0]))
 

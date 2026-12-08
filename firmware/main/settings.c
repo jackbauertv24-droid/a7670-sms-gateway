@@ -81,6 +81,11 @@ static const def_t DEFS[] = {
     {"nt_server", "ntfy", "Server", NULL, T_STR, "https://ntfy.sh", 0, 120, "url", false},
     {"nt_topic", "ntfy", "Topic", "Anyone who knows the topic can read it: use a long random name. Subscribe at <server>/<topic>.", T_STR, "", 0, 64, NULL, false},
     {"nt_token", "ntfy", "Access token", "Only for protected topics or your own server.", T_SECRET, "", 0, 100, NULL, false},
+    {"bk_on", "Bark", "Send to Bark (iOS)", "Push notifications on iPhone with the Bark app.", T_BOOL, "0", 0, 0, NULL, false},
+    {"bk_server", "Bark", "Server", "Bark's server, or your own bark-server.", T_STR, "https://api.day.app", 0, 120, "url", false},
+    {"bk_key", "Bark", "Device key", "In the Bark app: the part after the server address in the example URL (https://api.day.app/<this>/...).", T_SECRET, "", 0, 64, NULL, false},
+    {"bk_enc", "Bark", "Encryption", "Must match Bark app > Push Encryption: same algorithm, mode CBC, padding PKCS7. The IV in the app can be any 16 characters: the board sends a fresh random IV with every message.", T_ENUM, "aes256-cbc", 0, 0, "off|aes256-cbc|aes192-cbc|aes128-cbc", false},
+    {"bk_ekey", "Bark", "Encryption key", "Exactly 32 characters for AES-256 (24 for AES-192, 16 for AES-128); the same key as in the Bark app.", T_SECRET, "", 0, 32, NULL, false},
     // Firmware updates
     {"ota_mode", "Updates", "Update mode", "dev = check every few seconds/minutes and install at once (default, for development); auto = check hourly, install at once; nightly = install in the night window; notify = only tell; off = never check. Only updates signed by the project's key are accepted; a version that fails to start is rolled back and skipped.", T_ENUM, "dev", 0, 0, "dev|auto|nightly|notify|off", false},
     {"ota_dev_s", "Updates", "dev mode: check every (s) on Wi-Fi", NULL, T_INT, "60", 30, 3600, NULL, false},
