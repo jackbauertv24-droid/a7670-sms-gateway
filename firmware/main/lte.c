@@ -46,6 +46,39 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data) {
   }
 }
 
+// The library does not dial again when the data session ends while the modem
+// stays on USB (seen when the operator refreshed the SIM), so watch for that
+// for good. A modem restart makes it start over; SMS wait at the operator for
+// those seconds. Longer and longer waits, so a SIM without data is left alone.
+static void keep_up(int tries, bool alerted) {
+  static const int WAIT_S[] = {120, 600, 1800, 7200, 21600};
+  const int last = sizeof(WAIT_S) / sizeof(WAIT_S[0]) - 1;
+  int64_t since = up ? 0 : esp_timer_get_time();  // down since, or the last try
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(10000));
+    int64_t now = esp_timer_get_time();
+    if (up) {
+      since = 0;
+      if (alerted) event_alert("4G backup is available again");
+      alerted = false;
+      if (now - up_since_us > 3600LL * 1000000) tries = 0;  // a session that keeps dropping keeps its long waits
+      continue;
+    }
+    if (!since) since = now;
+    if (now - since < WAIT_S[tries > last ? last : tries] * 1000000LL) continue;
+    if (!modem_registered()) continue;  // no network (modem_at.c handles that), or the modem is busy
+    if (tries >= 2 && !alerted) {
+      alerted = true;
+      event_alert("4G backup not available: 4G data stopped and did not come back. SMS still work; forwarding needs "
+                  "Wi-Fi until this is fixed. The board keeps trying.");
+    }
+    tries++;
+    devlog("lte: 4G data down for %lld s although the modem is registered (try %d)", (now - since) / 1000000, tries);
+    modem_restart("4G data stopped");
+    since = esp_timer_get_time();
+  }
+}
+
 static void lte_task(void *arg) {
   usbh_cdc_driver_config_t dc = {
       .task_stack_size = 4096,
@@ -78,16 +111,20 @@ static void lte_task(void *arg) {
   // over, so: once per start, if 4G data is not up after a minute although the
   // modem is registered, restart the modem; then report if it is still down.
   vTaskDelay(pdMS_TO_TICKS(60000));
+  bool tried = false, alerted = false;
   if (!up && modem_registered()) {
+    tried = true;
     devlog("lte: 4G data not up after 60 s although the modem is registered");
     modem_restart("4G data did not start");
     for (int i = 0; i < 120 && !up; i++) vTaskDelay(pdMS_TO_TICKS(1000));
     devlog("lte: after the modem restart, 4G data is %s", up ? "up" : "still down");
   }
-  if (!up)
+  if (!up) {
+    alerted = true;
     event_alert("4G backup not available: 4G data did not start%s. SMS still work; forwarding needs Wi-Fi until "
                "this is fixed.", modem_registered() ? "" : " (modem not registered)");
-  vTaskDelete(NULL);
+  }
+  keep_up(tried ? 1 : 0, alerted);
 }
 
 static void stop_task(void *arg) {

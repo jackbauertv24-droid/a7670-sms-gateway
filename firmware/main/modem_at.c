@@ -136,6 +136,7 @@ static bool read_line(char *out, size_t cap, int wait_ms) {
 // browns out when it transmits: a power problem, not a firmware one.
 static int64_t boot_t[4];
 static unsigned modem_boots;
+static int64_t sms_setup_us;  // when to repeat the SMS settings; 0: not needed
 static int64_t power_warned_us;
 static bool reset_requested;  // the next *ATREADY is our own AT+CRESET, not a power problem
 static bool apn_done;         // APN checked (and corrected if needed) since the modem started
@@ -169,7 +170,12 @@ static void note_modem_boot(void) {
 }
 
 static void handle_urc(const char *l) {
-  if (strstr(l, "*ATREADY")) note_modem_boot();
+  if (strstr(l, "*ATREADY")) {
+    note_modem_boot();
+    st.alive = false;  // its settings are gone: set it up again at the next check
+  }
+  // The operator refreshed the SIM: new-SMS notices stop until asked for again.
+  if (!strncmp(l, "+REFRESH:", 9)) sms_setup_us = esp_timer_get_time() + 30LL * 1000000;
   st.urc_count++;
   char arg[28];
   call_urc_t cu = call_urc_parse(l, arg, sizeof(arg));
@@ -713,6 +719,14 @@ static void read_sim_ids_locked(void) {
   if (st.imsi[0]) devlog("modem: SIM home network (IMSI prefix) %.5s", st.imsi);
 }
 
+// SMS: PDU mode, store on arrival and notify (+CMTI). Polling covers the case
+// where notifications go to the USB port instead of the UART.
+static void sms_setup_locked(void) {
+  sms_setup_us = 0;
+  cmd_quiet("AT+CMGF=0", 2000);
+  cmd_quiet("AT+CNMI=2,1,0,0,0", 2000);
+}
+
 static void identify_locked(void) {
   char *r;
   cmd_quiet("ATE0", 2000);
@@ -752,10 +766,7 @@ static void identify_locked(void) {
     vTaskDelay(pdMS_TO_TICKS(3000));
   }
   free(r);
-  // SMS: PDU mode, store on arrival and notify (+CMTI). Polling covers the case
-  // where notifications go to the USB port instead of the UART.
-  cmd_quiet("AT+CMGF=0", 2000);
-  cmd_quiet("AT+CNMI=2,1,0,0,0", 2000);
+  sms_setup_locked();
   // Calls: caller number with each RING; key-press reports where the firmware
   // has the SIM800-style switch (an ERROR here is expected on firmware that
   // reports keys without it).
@@ -1045,6 +1056,10 @@ static void modem_task(void *arg) {
         refresh_locked();
       }
       next_refresh = now + 15LL * 1000000;
+    }
+    if (st.alive && sms_setup_us && now >= sms_setup_us) {
+      free(q("AT+CNMI?", 2000));  // for the log: what the refresh left
+      sms_setup_locked();
     }
     if (st.alive && (sms_poll_now || now >= next_sms)) {
       sms_poll_now = false;
