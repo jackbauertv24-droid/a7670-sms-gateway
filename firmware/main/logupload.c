@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "build_info.h"
@@ -35,6 +36,7 @@ static time_t last_ok_t;
 static unsigned uploads, failures;
 static char state[16] = "idle", result[160] = "not uploaded yet", last_path[96];
 static char board_id[12], boot_tag[12];
+static char token_expiry[40];  // as GitHub reports it with every answer; empty: none
 static bool needs_settings;  // token or repository refused: wait for a settings change or the full interval
 
 static void set_result(const char *st, const char *fmt, ...) {
@@ -67,6 +69,13 @@ static void make_path(char *out, size_t cap, bool full) {
   }
 }
 
+static esp_err_t on_http(esp_http_client_event_t *e) {
+  if (e->event_id == HTTP_EVENT_ON_HEADER && e->header_key && e->header_value &&
+      !strcasecmp(e->header_key, "github-authentication-token-expiration"))
+    snprintf(token_expiry, sizeof(token_expiry), "%s", e->header_value);
+  return ESP_OK;
+}
+
 // PUT /repos/<repo>/contents/<path>; returns the HTTP status (201 = created).
 static int put_file(const char *repo, const char *token, const char *path, const char *text, char *err, size_t ecap) {
   size_t tl = strlen(text);
@@ -94,6 +103,7 @@ static int put_file(const char *repo, const char *token, const char *path, const
   esp_http_client_config_t cfg = {
       .url = url,
       .method = HTTP_METHOD_PUT,
+      .event_handler = on_http,
       .timeout_ms = 30000,
       .crt_bundle_attach = esp_crt_bundle_attach,
       .buffer_size = 2048,
@@ -269,6 +279,6 @@ void logupload_status_json(cJSON *root) {
 }
 
 void logupload_summary(char *out, size_t cap) {
-  snprintf(out, cap, "logs: state %s, %s; %u uploads, %u failures; last %s\n", state, result, uploads, failures,
-           last_path[0] ? last_path : "-");
+  snprintf(out, cap, "logs: state %s, %s; %u uploads, %u failures; last %s; token expires %s\n", state, result, uploads, failures,
+           last_path[0] ? last_path : "-", token_expiry[0] ? token_expiry : "(not reported)");
 }

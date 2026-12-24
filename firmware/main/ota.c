@@ -30,6 +30,7 @@ static int64_t last_check_us;
 static time_t last_check_t;
 static volatile bool want_check, want_install;
 static int32_t notified_build;
+static volatile bool on_trial, check_worked;
 
 static int32_t nvs_i32(const char *k, int32_t def) {
   nvs_handle_t h;
@@ -101,6 +102,7 @@ static bool fetch_manifest(void) {
       snprintf(url_ota, sizeof(url_ota), "%s", u);
       avail_build = (int32_t)bn;
       ok = true;
+      check_worked = true;
       health_ok("update check");
     } else {
       set_result("error", "manifest is not valid");
@@ -224,16 +226,28 @@ void ota_start(void) {
     if (tried == FW_BUILD) {
       event_post("Now running %s (build %d)", FW_VERSION, FW_BUILD);
       health_new_build();
+      // "try" stays set until this build is confirmed: if it fails later in its
+      // trial, the previous firmware must still see which build to skip.
+      on_trial = true;
     } else {
       // The bootloader went back: the new version did not confirm it was healthy.
       bad_build = tried;
       nvs_set("bad", bad_build);
       event_alert("Update to build %ld did not start properly or lost the internet; back on %s. That build will be skipped.", (long)tried, FW_VERSION);
+      nvs_set("try", 0);
     }
-    nvs_set("try", 0);
   }
   // Flash is written from this task, so its stack stays in internal RAM.
   xTaskCreatePinnedToCore(task, "ota", 8192, NULL, 2, NULL, 1);
+}
+
+bool ota_on_trial(void) { return on_trial; }
+
+bool ota_check_worked(void) { return check_worked; }
+
+void ota_confirmed(void) {
+  on_trial = false;
+  nvs_set("try", 0);
 }
 
 void ota_request(bool install) {

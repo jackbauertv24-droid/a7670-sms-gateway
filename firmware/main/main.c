@@ -14,6 +14,7 @@
 #include "esp_ota_ops.h"
 #include "esp_spiffs.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "events.h"
 #include "health.h"
 #include "freertos/FreeRTOS.h"
@@ -47,6 +48,54 @@ void alloc_failures(char *out, size_t cap) {
   if (fail_count)
     snprintf(out + strlen(out), cap - strlen(out), ", last: %lu bytes, caps 0x%lx, task %s", (unsigned long)fail_size,
              (unsigned long)fail_caps, fail_task ? fail_task : "?");
+}
+
+#define TRIAL_MIN_S (10 * 60)  // a new build must run this long, and
+#define TRIAL_MAX_S (45 * 60)  // have read the release manifest within this time
+
+// Decides whether to keep a new build. Until it is confirmed, any restart
+// (crash, watchdog, power loss) makes the bootloader go back to the previous
+// one. Nobody may be near the board, so a build that cannot fetch updates, for
+// whatever reason, must not stay. Returns true once there is nothing to decide.
+static bool confirm_build(void) {
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  esp_ota_img_states_t st;
+  bool pending = run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+  int64_t up_s = esp_timer_get_time() / 1000000;
+  // Not a new build (e.g. the one gone back to, or a manual upload): running for
+  // a minute is enough; a second trial could bounce between the two slots.
+  if (pending && ota_on_trial()) {
+    if (!ota_check_worked()) {
+      if (up_s >= TRIAL_MAX_S && esp_ota_check_rollback_is_possible()) {
+        event_alert("%s could not check for updates for %d min; going back to the previous firmware", FW_VERSION,
+                    (int)(up_s / 60));
+        vTaskDelay(pdMS_TO_TICKS(3000));  // let the log reach the RTC buffer
+        lte_shutdown();
+        esp_ota_mark_app_invalid_rollback_and_reboot();  // returns only if it failed
+        devlog("ota: going back failed; keeping this firmware");
+      } else {
+        // On 4G the next regular check may be an hour away.
+        static int64_t asked_s;
+        if (up_s - asked_s >= 300) {
+          asked_s = up_s;
+          ota_request(false);
+        }
+        return false;
+      }
+    } else if (up_s < TRIAL_MIN_S) {
+      return false;
+    }
+  }
+  if (pending) {
+    esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+    if (e != ESP_OK) {
+      devlog("ota: confirming failed: %s", esp_err_to_name(e));
+      return false;
+    }
+    devlog("ota: this firmware is confirmed after %lld s", up_s);
+  }
+  if (ota_on_trial()) ota_confirmed();
+  return true;
 }
 
 void app_main(void) {
@@ -93,21 +142,15 @@ void app_main(void) {
   (bad ? event_alert : event_post)("Started %s (build %d) after %s%s", FW_VERSION, FW_BUILD, report_reset_reason(),
                                    cfg_bool("setup_done") ? "" : ", first-run setup pending");
 
-  // Keep this firmware only if it runs for a minute; otherwise the bootloader
-  // goes back to the previous one on the next reset (and OTA skips this build).
   vTaskDelay(pdMS_TO_TICKS(60000));
-  const esp_partition_t *run = esp_ota_get_running_partition();
-  esp_ota_img_states_t st;
-  if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
-    esp_ota_mark_app_valid_cancel_rollback();
-    devlog("ota: this firmware is confirmed");
-  }
+  bool decided = false;
   // Memory guard: internal RAM running out silently broke Wi-Fi, 4G and the
   // camera in the predecessor project, so say so as soon as it gets tight.
   bool warned = false, modem_warned = false;
   bool battery_low = false;
   unsigned ticks = 0;
   for (;;) {
+    if (!decided) decided = confirm_build();
     int64_t busy = modem_busy_ms();
     if (busy > 60000 && !modem_warned) {
       modem_warned = true;

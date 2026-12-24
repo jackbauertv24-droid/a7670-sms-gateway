@@ -34,7 +34,8 @@ On 4G, checks happen at most every 60 minutes (configurable): each check costs a
 
 Every image is **signed** (RSA-3072, ESP-IDF Secure Boot V2 scheme, without burning eFuses). A board only accepts
 an update signed with the same key as the firmware it runs; the key is a repository secret and never in the code.
-A new version must run for a minute before it is confirmed; if it does not, the bootloader goes back to the
+A new version is on trial until it has run for 10 minutes and read the release manifest. If it restarts before that
+(crash, power loss), or cannot check for updates within 45 minutes, the bootloader goes back to the
 previous one and the board skips that build.
 
 **Connection watchdog.** The board counts real traffic as proof of internet: update checks, log uploads,
