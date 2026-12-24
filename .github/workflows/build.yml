@@ -120,4 +120,12 @@ jobs:
           **Boards already running it update themselves** (Settings > Updates), or upload
           \`a7670-sms-gateway-${VERSION}-ota.bin\` on the admin page. Unsigned or foreign images are refused.
           EOF
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md
+          # A tag made on GitHub's website comes with an empty release: fill that one.
+          # manifest.json goes last, so a board never sees it before the image it names.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.bin dist/SHA256SUMS.txt --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/manifest.json --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --prerelease=false --latest
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi
